@@ -18,3 +18,11 @@
 - [x] Execute Playwright browser E2E verification (`frontend/tests/browser.mjs` — 45 page/viewport checks + approval/rejection/receipt + 100-lead pagination/reset)
 - [x] Capture evidence screenshots (`docs/evidence/`) and fix label button contrast in `Documents`
 - [x] Update `docs/EVALUATION_RESULTS.md` with measured checks and commit checkpoint
+
+## P2 — Production Auth, Postgres/Alembic & Isolated Judge Demo (`fix/production-authentication-and-demo`)
+- [x] Eliminate serverless cold-start HTTP 500s (`no such table`, ephemeral dev key reset, import-time Settings crash)
+- [x] Add `asyncpg` Postgres URL normalization, strict production guardrails (`503` vs silent SQLite), and Alembic baseline (`0001_initial_schema`)
+- [x] Migrate password hashing from `passlib` to direct `bcrypt>=4.1.2` (`bcrypt 5.1.0`)
+- [x] Add `GET /health`, `GET /api/health`, `GET /api/ready`, sliding-window auth/demo rate limits, and isolated `POST /api/demo/session`
+- [x] Redesign two-column auth UI (`Backend ready` check, password toggle, `Confirm password`, `Launch Judge Demo`) and fix `next.config.mjs` Vercel rewrite
+- [x] Verify all 35 `pytest` checks, `tsc`, `eslint`, `next build` (`13` routes), and full Playwright E2E (`browser.mjs`)

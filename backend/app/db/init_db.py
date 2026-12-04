@@ -65,23 +65,37 @@ INITIAL_SKILLS = [
 ]
 
 async def init_models():
+    if engine is None:
+        raise RuntimeError("Database engine is not initialized.")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        if engine.dialect.name == "sqlite":
-            for table in (
-                "crm_contacts",
-                "crm_leads",
-                "documents",
-                "workflow_executions",
-                "approval_requests",
-                "audit_events",
-            ):
-                cols = (await conn.execute(text(f"PRAGMA table_info({table})"))).fetchall()
-                col_names = {row[1] for row in cols}
-                if "is_demo" not in col_names:
-                    await conn.execute(
-                        text(f"ALTER TABLE {table} ADD COLUMN is_demo BOOLEAN NOT NULL DEFAULT 0")
-                    )
+        from sqlalchemy import inspect as sa_inspect
+
+        existing_tables = await conn.run_sync(lambda sync_conn: set(sa_inspect(sync_conn).get_table_names()))
+        if "organizations" in existing_tables:
+            org_cols = await conn.run_sync(
+                lambda sync_conn: {c["name"] for c in sa_inspect(sync_conn).get_columns("organizations")}
+            )
+            if "is_demo_guest" not in org_cols:
+                await conn.execute(text("ALTER TABLE organizations ADD COLUMN is_demo_guest BOOLEAN NOT NULL DEFAULT FALSE"))
+            if "demo_expires_at" not in org_cols:
+                col_type = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
+                await conn.execute(text(f"ALTER TABLE organizations ADD COLUMN demo_expires_at {col_type}"))
+
+        for table in (
+            "crm_contacts",
+            "crm_leads",
+            "documents",
+            "workflow_executions",
+            "approval_requests",
+            "audit_events",
+        ):
+            if table in existing_tables:
+                cols = await conn.run_sync(
+                    lambda sync_conn, tbl=table: {c["name"] for c in sa_inspect(sync_conn).get_columns(tbl)}
+                )
+                if "is_demo" not in cols:
+                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN is_demo BOOLEAN NOT NULL DEFAULT FALSE"))
 
 async def seed_data(session: AsyncSession):
     # Check if admin user exists

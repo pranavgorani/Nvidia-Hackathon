@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import select, update
@@ -104,8 +104,13 @@ class ApprovalService:
                 continue
             actual = getattr(lead, key)
             if key == "next_follow_up":
-                value = datetime.fromisoformat(value).replace(tzinfo=None)
-                actual = actual.replace(tzinfo=None)
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                value_dt = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                actual_dt = actual if actual.tzinfo else actual.replace(tzinfo=timezone.utc)
+                if actual_dt != value_dt:
+                    raise ValueError(f"Database read-back mismatch for {key}.")
+                observed[key] = actual_dt.isoformat()
+                continue
             if actual != value:
                 raise ValueError(f"Database read-back mismatch for {key}.")
             observed[key] = actual.isoformat() if isinstance(actual, datetime) else actual
@@ -142,7 +147,8 @@ class ApprovalService:
             await session.rollback()
             raise LookupError("Approval request not found.")
         if claim.rowcount != 1:
-            if approval.status == "pending" and approval.expires_at.replace(tzinfo=timezone.utc) <= now:
+            exp = approval.expires_at if approval.expires_at.tzinfo else approval.expires_at.replace(tzinfo=timezone.utc)
+            if approval.status == "pending" and exp <= now:
                 approval.status = "expired"
                 await session.execute(update(WorkflowExecution).where(
                     WorkflowExecution.id == approval.workflow_id, WorkflowExecution.organization_id == organization_id,

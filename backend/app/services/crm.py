@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, and_
@@ -203,7 +203,8 @@ class CRMService:
         for key, value in data.items():
             if key in {"status", "priority", "preferred_location", "budget_range", "property_requirements", "bedrooms", "property_type", "next_follow_up"} and value is not None:
                 if key == "next_follow_up":
-                    value = datetime.fromisoformat(value)
+                    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    value = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
                 old_val = getattr(lead, key)
                 if old_val != value:
                     setattr(lead, key, value)
@@ -241,7 +242,8 @@ class CRMService:
         due_dt = None
         if data.get("due_date"):
             try:
-                due_dt = datetime.fromisoformat(data["due_date"].replace("Z", "+00:00"))
+                parsed_due = datetime.fromisoformat(data["due_date"].replace("Z", "+00:00"))
+                due_dt = parsed_due if parsed_due.tzinfo else parsed_due.replace(tzinfo=timezone.utc)
             except ValueError as exc:
                 raise ValueError("Due date must be an ISO date or timestamp.") from exc
 

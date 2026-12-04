@@ -105,13 +105,19 @@ async def test_demo_session_endpoint_isolates_tenant(client: AsyncClient):
     res = await client.post("/api/demo/session")
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["user"]["email"] == "judge.demo@example.com"
-    assert body["organizations"][0]["name"] == "DocuFlow Judge Demo"
+    assert body["user"]["email"].endswith("@demo.example.com")
+    assert body["organizations"][0]["name"].startswith("DocuFlow Judge Demo")
+    assert body["organizations"][0]["is_demo_guest"] is True
     headers = {
         "Authorization": f"Bearer {body['access_token']}",
         "X-Organization-Id": body["active_organization_id"],
     }
     metrics = await client.get("/api/dashboard/metrics", headers=headers)
     assert metrics.status_code == 200
-    assert metrics.json()["metrics"]["total_leads"] == 100
+    assert metrics.json()["metrics"]["total_leads"] == 15
     assert metrics.json()["demo_summary"]["all_demo_records"] is True
+
+    # Guest can expand their own isolated demo workspace up to 100 leads
+    expand = await client.post("/api/demo/seed", json={"count": 100}, headers=headers)
+    assert expand.status_code == 200
+    assert expand.json()["totals"]["demo_leads"] == 100

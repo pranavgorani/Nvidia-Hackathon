@@ -6,6 +6,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 
+UTCDateTime = DateTime(timezone=True)
+
 def generate_uuid() -> str:
     return str(uuid.uuid4())
 
@@ -23,8 +25,8 @@ class User(Base):
     full_name = Column(String(255), nullable=False)
     hashed_password = Column(String(255), nullable=False)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     memberships = relationship("OrganizationMember", back_populates="user", cascade="all, delete-orphan")
 
@@ -34,8 +36,10 @@ class Organization(Base):
     id = Column(String(36), primary_key=True, default=generate_uuid)
     name = Column(String(255), nullable=False)
     slug = Column(String(255), unique=True, nullable=False, index=True)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    is_demo_guest = Column(Boolean, default=False, nullable=False, index=True)
+    demo_expires_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     members = relationship("OrganizationMember", back_populates="organization", cascade="all, delete-orphan")
 
@@ -46,7 +50,7 @@ class OrganizationMember(Base):
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     organization_id = Column(String(36), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
     role = Column(String(50), nullable=False, default="agent") # owner, admin, manager, agent, viewer
-    created_at = Column(DateTime, default=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
 
     user = relationship("User", back_populates="memberships")
     organization = relationship("Organization", back_populates="members")
@@ -69,8 +73,8 @@ class Contact(Base):
     phone = Column(String(50), nullable=True, index=True)
     company = Column(String(255), nullable=True)
     is_demo = Column(Boolean, default=False, nullable=False, index=True)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     leads = relationship("Lead", back_populates="contact")
 
@@ -94,11 +98,11 @@ class Lead(Base):
     assigned_owner_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(50), default="new", index=True) # new, contacted, qualified, site_visit_scheduled, negotiation, won, lost
     priority = Column(String(50), default="medium") # low, medium, high, urgent
-    last_contact_date = Column(DateTime, nullable=True)
-    next_follow_up = Column(DateTime, nullable=True)
+    last_contact_date = Column(UTCDateTime, nullable=True)
+    next_follow_up = Column(UTCDateTime, nullable=True)
     is_demo = Column(Boolean, default=False, nullable=False, index=True)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     contact = relationship("Contact", back_populates="leads")
     tasks = relationship("Task", back_populates="lead", cascade="all, delete-orphan")
@@ -121,7 +125,7 @@ class Property(Base):
     property_type = Column(String(100), nullable=False)
     status = Column(String(50), default="active", index=True) # active, pending, sold
     description = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
 
 class Task(Base):
     __tablename__ = "crm_tasks"
@@ -131,12 +135,12 @@ class Task(Base):
     lead_id = Column(String(36), ForeignKey("crm_leads.id", ondelete="CASCADE"), nullable=True, index=True)
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
-    due_date = Column(DateTime, nullable=True)
+    due_date = Column(UTCDateTime, nullable=True)
     status = Column(String(50), default="pending", index=True) # pending, completed, cancelled
     priority = Column(String(50), default="medium")
     assigned_to_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     lead = relationship("Lead", back_populates="tasks")
 
@@ -151,7 +155,7 @@ class Activity(Base):
     summary = Column(String(255), nullable=False)
     details = Column(Text, nullable=True)
     created_by_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at = Column(DateTime, default=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
 
     lead = relationship("Lead", back_populates="activities")
 
@@ -163,7 +167,7 @@ class Note(Base):
     lead_id = Column(String(36), ForeignKey("crm_leads.id", ondelete="CASCADE"), nullable=False, index=True)
     content = Column(Text, nullable=False)
     created_by_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at = Column(DateTime, default=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
 
     lead = relationship("Lead", back_populates="notes")
 
@@ -185,8 +189,8 @@ class Document(Base):
     raw_text = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
     is_demo = Column(Boolean, default=False, nullable=False, index=True)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     extractions = relationship("DocumentExtraction", back_populates="document", cascade="all, delete-orphan")
 
@@ -210,8 +214,8 @@ class DocumentExtraction(Base):
     # JSON containing evidence snippets, page numbers, confidence heuristics, validation warnings:
     field_metadata_json = Column(JSON, nullable=True)
     review_status = Column(String(50), default="pending", index=True) # pending, reviewed, approved, rejected
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     document = relationship("Document", back_populates="extractions")
     revisions = relationship("DocumentExtractionRevision", back_populates="extraction", cascade="all, delete-orphan")
@@ -225,7 +229,7 @@ class DocumentExtractionRevision(Base):
     previous_data_json = Column(JSON, nullable=False)
     new_data_json = Column(JSON, nullable=False)
     change_reason = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
 
     extraction = relationship("DocumentExtraction", back_populates="revisions")
 
@@ -245,7 +249,7 @@ class Skill(Base):
     allowed_tools_json = Column(JSON, nullable=False)
     approval_policy_json = Column(JSON, nullable=True)
     is_enabled = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
 
 class WorkflowExecution(Base):
     __tablename__ = "workflow_executions"
@@ -260,8 +264,8 @@ class WorkflowExecution(Base):
     final_summary = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
     is_demo = Column(Boolean, default=False, nullable=False, index=True)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     steps = relationship("WorkflowStep", back_populates="workflow", cascade="all, delete-orphan")
     approvals = relationship("ApprovalRequest", back_populates="workflow", cascade="all, delete-orphan")
@@ -276,7 +280,7 @@ class WorkflowStep(Base):
     status = Column(String(50), default="completed") # started, completed, failed
     input_data_json = Column(JSON, nullable=True)
     output_data_json = Column(JSON, nullable=True)
-    created_at = Column(DateTime, default=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
 
     workflow = relationship("WorkflowExecution", back_populates="steps")
 
@@ -297,10 +301,10 @@ class ApprovalRequest(Base):
     approver_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approver_notes = Column(Text, nullable=True)
     execution_result_json = Column(JSON, nullable=True)
-    expires_at = Column(DateTime, nullable=False)
+    expires_at = Column(UTCDateTime, nullable=False)
     is_demo = Column(Boolean, default=False, nullable=False, index=True)
-    created_at = Column(DateTime, default=utcnow)
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
+    updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
     workflow = relationship("WorkflowExecution", back_populates="approvals")
 
@@ -323,7 +327,7 @@ class AuditEvent(Base):
     details_json = Column(JSON, nullable=True)
     correlation_id = Column(String(64), nullable=False, index=True)
     is_demo = Column(Boolean, default=False, nullable=False, index=True)
-    timestamp = Column(DateTime, default=utcnow, index=True)
+    timestamp = Column(UTCDateTime, default=utcnow, index=True)
 
 class ExecutionReceipt(Base):
     __tablename__ = "execution_receipts"
@@ -343,5 +347,5 @@ class IdempotencyRecord(Base):
     tool_name = Column(String(100), nullable=False)
     request_hash = Column(String(64), nullable=False)
     response_json = Column(JSON, nullable=False)
-    created_at = Column(DateTime, default=utcnow)
+    created_at = Column(UTCDateTime, default=utcnow)
 
