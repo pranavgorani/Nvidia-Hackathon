@@ -1,367 +1,565 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Users,
-  Search,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   Plus,
-  Phone,
-  Mail,
-  MapPin,
-  DollarSign,
-  Calendar,
-  CheckCircle,
-  Clock,
-  FileText,
-  Filter,
-  X
-} from "lucide-react";
-import { api } from "@/lib/api";
+  RefreshCw,
+  Send,
+  X,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import {
+  human,
+  localTime,
+  message,
+  type Lead,
+  type LeadView,
+  type PagedResponse,
+} from '@/lib/types';
+import { DemoBadge, LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
 
-const STATUSES = ["all", "new", "contacted", "qualified", "site_visit_scheduled", "negotiation", "won", "lost"];
+const STATUSES = [
+  'new',
+  'contacted',
+  'qualified',
+  'site_visit_scheduled',
+  'negotiation',
+  'won',
+  'lost',
+];
+const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
 
 export default function CRMPage() {
-  const [leads, setLeads] = useState<any[]>([]);
+  const [paged, setPaged] = useState<PagedResponse<Lead> | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedStatus, setSelectedStatus] = useState("all");
-  const [search, setSearch] = useState("");
-  const [selectedLead, setSelectedLead] = useState<any>(null);
-  const [leadDetails, setLeadDetails] = useState<any>(null);
-  const [newNote, setNewNote] = useState("");
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [createForm, setCreateForm] = useState({
-    contact_name: "",
-    email: "",
-    phone: "",
-    preferred_location: "",
-    budget_range: "",
-    property_type: "Apartment",
-    property_requirements: ""
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [priorityFilter, setPriorityFilter] = useState('');
+  const [demoFilter, setDemoFilter] = useState('');
+  const [sortBy, setSortBy] = useState('created_at');
+  const [sortDir, setSortDir] = useState('desc');
+  const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
+
+  const [selectedLead, setSelectedLead] = useState<LeadView | null>(null);
+  const [newNote, setNewNote] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+
+  const createModal = useRef<HTMLDialogElement>(null);
+  const [creating, setCreating] = useState(false);
+  const [newLead, setNewLead] = useState({
+    contact_name: '',
+    email: '',
+    phone: '',
+    preferred_location: '',
+    property_type: '',
+    budget_range: '',
+    priority: 'medium',
   });
 
-  async function loadLeads() {
+  const loadLeads = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await api.crm.getLeads(selectedStatus === "all" ? undefined : selectedStatus, search || undefined);
-      setLeads(res || []);
-    } catch (e) {
-      console.warn("Failed to load leads:", e);
+      setLoadError('');
+      const res = await api.crm.getLeadsPaged({
+        page,
+        page_size: pageSize,
+        status: statusFilter || undefined,
+        priority: priorityFilter || undefined,
+        search: search.trim() || undefined,
+        is_demo: demoFilter || undefined,
+        sort_by: sortBy,
+        sort_dir: sortDir,
+      });
+      setPaged(res);
+    } catch (err) {
+      setLoadError(message(err));
     } finally {
       setLoading(false);
     }
-  }
+  }, [page, pageSize, statusFilter, priorityFilter, search, demoFilter, sortBy, sortDir]);
 
   useEffect(() => {
     loadLeads();
-  }, [selectedStatus]);
+  }, [loadLeads]);
 
-  async function openLeadDetails(lead: any) {
-    setSelectedLead(lead);
+  async function selectLead(leadId: string) {
     try {
-      const details = await api.crm.getLead(lead.id);
-      setLeadDetails(details);
-    } catch (e) {
-      console.warn("Could not load lead details:", e);
+      setActionError('');
+      const detail = await api.crm.getLead(leadId);
+      setSelectedLead(detail);
+    } catch (err) {
+      setActionError(message(err));
     }
   }
 
-  async function handleAddNote() {
+  async function handleStatusUpdate(leadId: string, status: string) {
+    try {
+      setActionError('');
+      await api.crm.updateLead(leadId, { status });
+      await loadLeads();
+      await selectLead(leadId);
+    } catch (err) {
+      setActionError(message(err));
+    }
+  }
+
+  async function handleAddNote(e: React.FormEvent) {
+    e.preventDefault();
     if (!selectedLead || !newNote.trim()) return;
     try {
-      await api.crm.addLeadNote(selectedLead.id, newNote);
-      setNewNote("");
-      const details = await api.crm.getLead(selectedLead.id);
-      setLeadDetails(details);
-    } catch (e) {
-      alert("Failed to add note");
+      setSavingNote(true);
+      setActionError('');
+      await api.crm.addLeadNote(selectedLead.lead.id, newNote.trim());
+      setNewNote('');
+      await selectLead(selectedLead.lead.id);
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setSavingNote(false);
     }
   }
 
   async function handleCreateLead(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await api.crm.createLead(createForm);
-      setIsCreateOpen(false);
-      setCreateForm({
-        contact_name: "",
-        email: "",
-        phone: "",
-        preferred_location: "",
-        budget_range: "",
-        property_type: "Apartment",
-        property_requirements: ""
+      setCreating(true);
+      setActionError('');
+      const created = await api.crm.createLead({
+        contact_name: newLead.contact_name,
+        email: newLead.email || undefined,
+        phone: newLead.phone || undefined,
+        preferred_location: newLead.preferred_location || undefined,
+        property_type: newLead.property_type || undefined,
+        budget_range: newLead.budget_range || undefined,
+        priority: newLead.priority,
       });
-      loadLeads();
-    } catch (err: any) {
-      alert(`Error creating lead: ${err.message}`);
+      createModal.current?.close();
+      setNewLead({
+        contact_name: '',
+        email: '',
+        phone: '',
+        preferred_location: '',
+        property_type: '',
+        budget_range: '',
+        priority: 'medium',
+      });
+      await loadLeads();
+      await selectLead(created.id);
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setCreating(false);
     }
   }
 
+  const leads = paged?.items || [];
+  const total = paged?.total || 0;
+  const totalPages = paged?.total_pages || 1;
+  const rangeStart = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const rangeEnd = Math.min(total, page * pageSize);
+
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-white flex items-center gap-2">
-            <Users className="h-6 w-6 text-emerald-400" />
-            <span>Real Estate CRM</span>
-          </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Organized lead pipeline, verified contact matching, and interaction timeline.
-          </p>
-        </div>
-
-        <button
-          onClick={() => setIsCreateOpen(true)}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold text-xs transition-all shadow-md shadow-emerald-500/20"
-        >
-          <Plus className="h-4 w-4" />
-          <span>New Lead</span>
+    <div className="stack">
+      <PageTitle
+        title="CRM Leads"
+        description="Search, filter, paginate, and audit tenant-scoped property leads across real and labeled synthetic records."
+      >
+        <button className="secondary" onClick={() => setViewMode(viewMode === 'table' ? 'kanban' : 'table')}>
+          {viewMode === 'table' ? 'Pipeline view' : 'Table view'}
         </button>
-      </div>
+        <button className="secondary" onClick={() => api.crm.exportCsv().catch((e) => setActionError(message(e)))}>
+          <Download size={14} />
+          Export CSV
+        </button>
+        <button className="primary" onClick={() => createModal.current?.showModal()}>
+          <Plus size={15} />
+          New lead
+        </button>
+      </PageTitle>
 
-      {/* Filters & Search */}
-      <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 rounded-xl bg-slate-900/60 border border-slate-800">
-        {/* Pipeline Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto w-full md:w-auto pb-2 md:pb-0">
-          {STATUSES.map((st) => (
-            <button
-              key={st}
-              onClick={() => setSelectedStatus(st)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-colors whitespace-nowrap ${
-                selectedStatus === st
-                  ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-              }`}
-            >
-              {st.replace(/_/g, " ")}
-            </button>
-          ))}
+      <LoadState loading={loading} error={loadError} reload={loadLeads} />
+      {actionError ? (
+        <div role="alert" className="error">
+          {actionError}
         </div>
+      ) : null}
 
-        {/* Search */}
-        <div className="relative w-full md:w-64">
-          <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-500" />
+      <section className="panel filters">
+        <label>
+          Search
           <input
-            type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && loadLeads()}
-            placeholder="Search name, email, location..."
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Name, email, phone, city…"
           />
-        </div>
-      </div>
+        </label>
+        <label>
+          Status
+          <select
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All statuses</option>
+            {STATUSES.map((st) => (
+              <option key={st} value={st}>
+                {human(st)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Priority
+          <select
+            value={priorityFilter}
+            onChange={(e) => {
+              setPriorityFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All priorities</option>
+            {PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {human(p)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Dataset
+          <select
+            value={demoFilter}
+            onChange={(e) => {
+              setDemoFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All records</option>
+            <option value="false">Real records only</option>
+            <option value="true">Demo records only</option>
+          </select>
+        </label>
+        <label>
+          Sort by
+          <select
+            value={`${sortBy}:${sortDir}`}
+            onChange={(e) => {
+              const [field, dir] = e.target.value.split(':');
+              setSortBy(field);
+              setSortDir(dir);
+              setPage(1);
+            }}
+          >
+            <option value="created_at:desc">Newest first</option>
+            <option value="created_at:asc">Oldest first</option>
+            <option value="contact_name:asc">Name (A-Z)</option>
+            <option value="status:asc">Status</option>
+            <option value="priority:desc">Priority</option>
+          </select>
+        </label>
+        <label>
+          Page size
+          <select
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+            }}
+          >
+            <option value={10}>10 / page</option>
+            <option value={25}>25 / page</option>
+            <option value={50}>50 / page</option>
+            <option value={100}>100 / page</option>
+          </select>
+        </label>
+        <button className="secondary" onClick={loadLeads} disabled={loading}>
+          <RefreshCw size={14} />
+          Refresh
+        </button>
+      </section>
 
-      {/* Leads Grid / Table */}
-      {loading ? (
-        <div className="text-center py-12 text-slate-400 text-xs">Loading CRM leads...</div>
-      ) : leads.length === 0 ? (
-        <div className="text-center py-16 rounded-2xl bg-slate-900/40 border border-slate-800 text-slate-500 text-xs">
-          No leads found matching your criteria. Create a lead or run the Property Intake Agent to ingest inquiries.
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {leads.map((lead) => (
-            <div
-              key={lead.id}
-              onClick={() => openLeadDetails(lead)}
-              className="p-5 rounded-xl bg-slate-900/70 hover:bg-slate-850/80 border border-slate-800 transition-all cursor-pointer space-y-3 shadow-md"
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="font-bold text-sm text-white">{lead.contact_name}</h3>
-                  <span className="text-[10px] text-slate-400">{lead.source || "Document Intake"}</span>
-                </div>
-                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 uppercase">
-                  {lead.status?.replace(/_/g, " ")}
-                </span>
-              </div>
-
-              <div className="space-y-1.5 text-xs text-slate-300">
-                {lead.preferred_location && (
-                  <div className="flex items-center gap-1.5 text-slate-400">
-                    <MapPin className="h-3.5 w-3.5 text-slate-500" />
-                    <span>{lead.preferred_location}</span>
-                  </div>
-                )}
-                {lead.budget_range && (
-                  <div className="flex items-center gap-1.5 text-slate-400">
-                    <DollarSign className="h-3.5 w-3.5 text-slate-500" />
-                    <span>{lead.budget_range}</span>
-                  </div>
-                )}
-                {lead.property_type && (
-                  <div className="text-[11px] text-slate-400">
-                    Type: <span className="text-slate-200">{lead.property_type}</span>
-                    {lead.bedrooms && ` • ${lead.bedrooms} BHK`}
-                  </div>
-                )}
-              </div>
-
-              <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
-                <span>Priority: <strong className="text-slate-300 capitalize">{lead.priority}</strong></span>
-                <span>{new Date(lead.created_at).toLocaleDateString()}</span>
-              </div>
+      {paged ? (
+        <section className="panel stack">
+          {leads.length === 0 ? (
+            <p className="empty">No leads found matching your current filters.</p>
+          ) : viewMode === 'table' ? (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Lead</th>
+                    <th>Location & Interest</th>
+                    <th>Budget</th>
+                    <th>Status</th>
+                    <th>Priority</th>
+                    <th>Created</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {leads.map((lead) => (
+                    <tr
+                      key={lead.id}
+                      className={selectedLead?.lead.id === lead.id ? 'selected' : ''}
+                      onClick={() => selectLead(lead.id)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td>
+                        <strong>
+                          {lead.contact_name} {lead.is_demo ? <DemoBadge /> : null}
+                        </strong>
+                        <small className="muted break">
+                          {lead.email || 'No email'} {lead.phone ? `· ${lead.phone}` : ''}
+                        </small>
+                      </td>
+                      <td>
+                        <div>{lead.preferred_location || 'Unspecified'}</div>
+                        <small className="muted">{lead.property_type || 'Any type'}</small>
+                      </td>
+                      <td className="mono">{lead.budget_range || 'TBD'}</td>
+                      <td>
+                        <Tag value={lead.status} />
+                      </td>
+                      <td>
+                        <Tag value={lead.priority} />
+                      </td>
+                      <td>
+                        <small className="muted">{localTime(lead.created_at)}</small>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          ))}
-        </div>
-      )}
+          ) : (
+            <div className="kanban">
+              {STATUSES.map((st) => {
+                const colLeads = leads.filter((l) => l.status === st);
+                return (
+                  <div key={st} className="kanban-col">
+                    <div className="section-head">
+                      <strong className="caps">{human(st)}</strong>
+                      <span className="tag">{colLeads.length}</span>
+                    </div>
+                    {colLeads.map((lead) => (
+                      <button
+                        key={lead.id}
+                        type="button"
+                        className="kanban-card"
+                        onClick={() => selectLead(lead.id)}
+                      >
+                        <strong>
+                          {lead.contact_name} {lead.is_demo ? <DemoBadge /> : null}
+                        </strong>
+                        <small className="muted">{lead.preferred_location || 'Unspecified'}</small>
+                        <small className="mono">{lead.budget_range || 'TBD'}</small>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-      {/* Lead Detail Modal */}
-      {selectedLead && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 space-y-6 shadow-2xl">
-            <div className="flex items-start justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-white">{selectedLead.contact_name}</h2>
-                <div className="text-xs text-slate-400 flex items-center gap-3 mt-1">
-                  {selectedLead.email && <span>{selectedLead.email}</span>}
-                  {selectedLead.phone && <span>{selectedLead.phone}</span>}
-                </div>
-              </div>
+          <div className="pagination">
+            <span>
+              Showing {rangeStart}–{rangeEnd} of {total} leads (Page {page} of {totalPages})
+            </span>
+            <div className="actions">
               <button
-                onClick={() => setSelectedLead(null)}
-                className="text-slate-400 hover:text-white"
+                className="secondary"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
-                <X className="h-5 w-5" />
+                <ChevronLeft size={14} />
+                Previous
               </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-xs bg-slate-950/60 p-4 rounded-xl border border-slate-800">
-              <div><span className="text-slate-400">Status:</span> <strong className="text-emerald-400 capitalize">{selectedLead.status?.replace(/_/g, " ")}</strong></div>
-              <div><span className="text-slate-400">Priority:</span> <strong className="text-white capitalize">{selectedLead.priority}</strong></div>
-              <div><span className="text-slate-400">Location:</span> <strong className="text-white">{selectedLead.preferred_location || "N/A"}</strong></div>
-              <div><span className="text-slate-400">Budget:</span> <strong className="text-white">{selectedLead.budget_range || "N/A"}</strong></div>
-              <div className="col-span-2 pt-1"><span className="text-slate-400">Requirements:</span> <p className="text-slate-300 mt-0.5">{selectedLead.property_requirements || "None specified"}</p></div>
-            </div>
-
-            {/* Notes Section */}
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">Internal Notes</h3>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newNote}
-                  onChange={(e) => setNewNote(e.target.value)}
-                  placeholder="Add a new note..."
-                  className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
-                />
-                <button
-                  onClick={handleAddNote}
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium rounded-lg text-slate-200"
-                >
-                  Post Note
-                </button>
-              </div>
-              <div className="space-y-2 max-h-36 overflow-y-auto">
-                {(leadDetails?.notes || []).map((n: any) => (
-                  <div key={n.id} className="p-2.5 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-300">
-                    <p>{n.content}</p>
-                    <span className="text-[10px] text-slate-500 mt-1 block">{new Date(n.created_at).toLocaleString()}</span>
-                  </div>
-                ))}
-              </div>
+              <button
+                className="secondary"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next
+                <ChevronRight size={14} />
+              </button>
             </div>
           </div>
-        </div>
-      )}
+        </section>
+      ) : null}
 
-      {/* Create Lead Modal */}
-      {isCreateOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={handleCreateLead} className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-white">Create New CRM Lead</h2>
-              <button type="button" onClick={() => setIsCreateOpen(false)} className="text-slate-400 hover:text-white">
-                <X className="h-5 w-5" />
+      {selectedLead ? (
+        <section className="panel stack">
+          <div className="section-head">
+            <div>
+              <h2>
+                {selectedLead.lead.contact_name}{' '}
+                {selectedLead.lead.is_demo ? <DemoBadge /> : null}
+              </h2>
+              <small className="muted">
+                {selectedLead.lead.email || 'No email'} · {selectedLead.lead.phone || 'No phone'} · Source:{' '}
+                {selectedLead.lead.source || 'Direct'}
+              </small>
+            </div>
+            <div className="actions">
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="muted">Status</span>
+                <select
+                  value={selectedLead.lead.status}
+                  onChange={(e) => handleStatusUpdate(selectedLead.lead.id, e.target.value)}
+                >
+                  {STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {human(st)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button className="icon" aria-label="Close detail" onClick={() => setSelectedLead(null)}>
+                <X size={16} />
               </button>
             </div>
+          </div>
 
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="text-slate-400 block mb-1">Contact Name *</label>
+          <div className="grid-two">
+            <div className="stack">
+              <h3>Notes</h3>
+              <form onSubmit={handleAddNote} className="actions">
                 <input
-                  type="text"
-                  required
-                  value={createForm.contact_name}
-                  onChange={(e) => setCreateForm({ ...createForm, contact_name: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none focus:border-emerald-500"
+                  value={newNote}
+                  onChange={(e) => setNewNote(e.target.value)}
+                  placeholder="Add an internal note…"
+                  style={{ flex: 1 }}
                 />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-slate-400 block mb-1">Email</label>
-                  <input
-                    type="email"
-                    value={createForm.email}
-                    onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none focus:border-emerald-500"
-                  />
+                <button type="submit" className="primary" disabled={savingNote}>
+                  <Send size={14} />
+                  Add note
+                </button>
+              </form>
+              {selectedLead.notes.length === 0 ? (
+                <p className="muted">No notes yet.</p>
+              ) : (
+                <div className="data-list">
+                  {selectedLead.notes.map((n) => (
+                    <div key={n.id} className="data-row">
+                      <div>
+                        <p>{n.content}</p>
+                        <small>{localTime(n.created_at)}</small>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <div>
-                  <label className="text-slate-400 block mb-1">Phone</label>
-                  <input
-                    type="text"
-                    value={createForm.phone}
-                    onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-slate-400 block mb-1">Preferred Location</label>
-                  <input
-                    type="text"
-                    value={createForm.preferred_location}
-                    onChange={(e) => setCreateForm({ ...createForm, preferred_location: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-slate-400 block mb-1">Budget Range</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. $2M - $2.5M"
-                    value={createForm.budget_range}
-                    onChange={(e) => setCreateForm({ ...createForm, budget_range: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-slate-400 block mb-1">Requirements</label>
-                <textarea
-                  rows={2}
-                  value={createForm.property_requirements}
-                  onChange={(e) => setCreateForm({ ...createForm, property_requirements: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none focus:border-emerald-500 resize-none"
-                />
-              </div>
+              )}
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsCreateOpen(false)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:bg-emerald-600"
-              >
-                Save Lead
-              </button>
+            <div className="stack">
+              <h3>Activity history</h3>
+              {selectedLead.activities.length === 0 ? (
+                <p className="muted">No activities logged.</p>
+              ) : (
+                <div className="data-list">
+                  {selectedLead.activities.map((a) => (
+                    <div key={a.id} className="data-row">
+                      <div>
+                        <strong className="caps">{human(a.activity_type)}</strong>
+                        <small>{a.summary || a.details || ''}</small>
+                      </div>
+                      <small className="muted">{localTime(a.created_at)}</small>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          </form>
+          </div>
+        </section>
+      ) : null}
+
+      <dialog ref={createModal} className="modal" aria-label="Create new lead">
+        <div className="section-head" style={{ marginBottom: 14 }}>
+          <h2>New CRM Lead</h2>
+          <button className="icon" aria-label="Close modal" onClick={() => createModal.current?.close()}>
+            <X size={16} />
+          </button>
         </div>
-      )}
+        <form onSubmit={handleCreateLead} className="stack">
+          <label>
+            Contact name
+            <input
+              required
+              value={newLead.contact_name}
+              onChange={(e) => setNewLead({ ...newLead, contact_name: e.target.value })}
+            />
+          </label>
+          <label>
+            Email
+            <input
+              type="email"
+              value={newLead.email}
+              onChange={(e) => setNewLead({ ...newLead, email: e.target.value })}
+            />
+          </label>
+          <label>
+            Phone
+            <input
+              value={newLead.phone}
+              onChange={(e) => setNewLead({ ...newLead, phone: e.target.value })}
+            />
+          </label>
+          <label>
+            Preferred location
+            <input
+              value={newLead.preferred_location}
+              onChange={(e) => setNewLead({ ...newLead, preferred_location: e.target.value })}
+            />
+          </label>
+          <label>
+            Property type
+            <input
+              value={newLead.property_type}
+              onChange={(e) => setNewLead({ ...newLead, property_type: e.target.value })}
+            />
+          </label>
+          <label>
+            Budget range
+            <input
+              value={newLead.budget_range}
+              onChange={(e) => setNewLead({ ...newLead, budget_range: e.target.value })}
+            />
+          </label>
+          <label>
+            Priority
+            <select
+              value={newLead.priority}
+              onChange={(e) => setNewLead({ ...newLead, priority: e.target.value })}
+            >
+              {PRIORITIES.map((p) => (
+                <option key={p} value={p}>
+                  {human(p)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="actions">
+            <button type="submit" className="primary" disabled={creating}>
+              {creating ? 'Creating…' : 'Create lead'}
+            </button>
+            <button type="button" className="secondary" onClick={() => createModal.current?.close()}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      </dialog>
     </div>
   );
 }

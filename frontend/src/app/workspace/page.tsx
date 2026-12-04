@@ -1,308 +1,557 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
-  Bot,
-  Send,
+  AlertTriangle,
+  CheckCircle2,
+  Download,
   FileText,
-  Sparkles,
-  CheckCircle,
-  Clock,
-  AlertCircle,
-  CheckSquare,
+  Play,
+  RefreshCw,
   ShieldCheck,
-  ChevronRight,
-  Upload,
-  RefreshCw
-} from "lucide-react";
-import { api } from "@/lib/api";
+  XCircle,
+} from 'lucide-react';
+import { api } from '@/lib/api';
+import {
+  human,
+  localTime,
+  message,
+  type DocumentRow,
+  type Receipt,
+  type ReceiptVerification,
+  type Workflow,
+  type WorkflowView,
+} from '@/lib/types';
+import { DemoBadge, Json, LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
 
 export default function AgentWorkspacePage() {
-  const [instruction, setInstruction] = useState("Process this new property inquiry and prepare the CRM update.");
-  const [selectedSkill, setSelectedSkill] = useState("property_intake_agent");
-  const [documents, setDocuments] = useState<any[]>([]);
-  const [selectedDocId, setSelectedDocId] = useState<string>("");
+  const [documents, setDocuments] = useState<DocumentRow[]>([]);
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
+  const [selectedDocId, setSelectedDocId] = useState('');
+  const [instruction, setInstruction] = useState(
+    'Prepare the property inquiry for human approval and verified CRM intake.'
+  );
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [running, setRunning] = useState(false);
-  const [workflowResult, setWorkflowResult] = useState<any>(null);
-  const [timelineSteps, setTimelineSteps] = useState<any[]>([]);
-  const [pendingApproval, setPendingApproval] = useState<any>(null);
   const [deciding, setDeciding] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [workflowView, setWorkflowView] = useState<WorkflowView | null>(null);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [verification, setVerification] = useState<ReceiptVerification | null>(null);
+  const [verifyingReceipt, setVerifyingReceipt] = useState(false);
 
-  useEffect(() => {
-    async function loadDocs() {
-      try {
-        const docs = await api.documents.list();
-        setDocuments(docs || []);
-        if (docs && docs.length > 0) {
-          setSelectedDocId(docs[0].id);
-        }
-      } catch (e) {
-        console.warn("Could not load documents:", e);
+  const loadWorkflowDetail = useCallback(async (workflowId: string) => {
+    if (!workflowId) return;
+    try {
+      const detail = await api.agent.getWorkflow(workflowId);
+      setWorkflowView(detail);
+      setVerification(null);
+      if (detail.receipt_available) {
+        const rec = await api.agent.getReceipt(workflowId).catch(() => null);
+        setReceipt(rec);
+      } else {
+        setReceipt(null);
       }
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.set('workflow', workflowId);
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch (err) {
+      setActionError(message(err));
     }
-    loadDocs();
   }, []);
 
-  async function handleRun() {
+  const loadInitial = useCallback(async () => {
+    try {
+      setLoading(true);
+      setLoadError('');
+      const [docs, wfs] = await Promise.all([api.documents.list(), api.agent.getWorkflows()]);
+      setDocuments(docs);
+      setWorkflows(wfs);
+      const realDoc = docs.find((d) => !d.is_demo) || docs[0];
+      if (realDoc) setSelectedDocId((prev) => prev || realDoc.id);
+
+      const paramId =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('workflow')
+          : null;
+      const targetId = paramId || wfs[0]?.id;
+      if (targetId) {
+        await loadWorkflowDetail(targetId);
+      }
+    } catch (err) {
+      setLoadError(message(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [loadWorkflowDetail]);
+
+  useEffect(() => {
+    loadInitial();
+  }, [loadInitial]);
+
+  async function handleRun(e?: React.FormEvent) {
+    if (e) e.preventDefault();
     if (!instruction.trim()) return;
     try {
       setRunning(true);
-      setWorkflowResult(null);
-      setPendingApproval(null);
-
-      const res = await api.agent.run(
-        instruction,
-        selectedSkill,
-        selectedDocId || undefined
-      );
-
-      setWorkflowResult(res);
-
-      // Load timeline steps if workflow_id returned
+      setActionError('');
+      setReceipt(null);
+      setVerification(null);
+      const res = await api.agent.run(instruction.trim(), selectedDocId || undefined);
+      const updatedWfs = await api.agent.getWorkflows();
+      setWorkflows(updatedWfs);
       if (res.workflow_id) {
-        const wfData = await api.agent.getWorkflow(res.workflow_id);
-        setTimelineSteps(wfData.steps || []);
+        await loadWorkflowDetail(res.workflow_id);
       }
-
-      // Check if paused for approval
-      if (res.status === "paused_for_approval" && res.approval_id) {
-        const appr = await api.approvals.get(res.approval_id);
-        setPendingApproval(appr);
-      }
-    } catch (err: any) {
-      alert(`Agent execution error: ${err.message}`);
+    } catch (err) {
+      setActionError(message(err));
     } finally {
       setRunning(false);
     }
   }
 
-  async function handleDecideApproval(decision: "approve" | "reject") {
-    if (!pendingApproval) return;
+  async function handleDecide(decision: 'approve' | 'reject') {
+    const approval = workflowView?.approval;
+    if (!approval) return;
     try {
       setDeciding(true);
-      const res = await api.approvals.decide(
-        pendingApproval.id,
+      setActionError('');
+      await api.approvals.decide(
+        approval.id,
         decision,
-        `Decided via Agent Workspace`
+        notes.trim() || `${decision === 'approve' ? 'Approved' : 'Rejected'} in Agent Workspace`
       );
-
-      // Reload workflow timeline
-      if (workflowResult?.workflow_id) {
-        const wfData = await api.agent.getWorkflow(workflowResult.workflow_id);
-        setTimelineSteps(wfData.steps || []);
-        setWorkflowResult((prev: any) => ({ ...prev, status: wfData.workflow.status, final_summary: wfData.workflow.final_summary }));
-      }
-
-      setPendingApproval(null);
-    } catch (err: any) {
-      alert(`Approval decision failed: ${err.message}`);
+      setNotes('');
+      await loadWorkflowDetail(approval.workflow_id);
+      setWorkflows(await api.agent.getWorkflows());
+    } catch (err) {
+      setActionError(message(err));
     } finally {
       setDeciding(false);
     }
   }
 
+  async function handleCancel() {
+    if (!workflowView?.workflow.id) return;
+    try {
+      setCancelling(true);
+      setActionError('');
+      await api.agent.cancel(workflowView.workflow.id);
+      await loadWorkflowDetail(workflowView.workflow.id);
+      setWorkflows(await api.agent.getWorkflows());
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function handleVerifyReceipt() {
+    if (!workflowView?.workflow.id) return;
+    try {
+      setVerifyingReceipt(true);
+      setActionError('');
+      const res = await api.agent.verifyReceipt(workflowView.workflow.id);
+      setVerification(res);
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setVerifyingReceipt(false);
+    }
+  }
+
+  function downloadReceipt() {
+    if (!receipt) return;
+    const blob = new Blob([JSON.stringify(receipt, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `docuflow-receipt-${receipt.workflow_id}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const wf = workflowView?.workflow;
+  const steps = workflowView?.steps || [];
+  const approval = workflowView?.approval;
+  const ctx = (wf?.context_data_json || {}) as Record<string, unknown>;
+  const providerIdentity = (ctx.provider_identity || {}) as { name?: string; model?: string };
+  const sourceEvidence = (ctx.source_evidence || {}) as Record<string, { snippet?: string; page?: number }>;
+  const riskFlags = Array.isArray(ctx.risk_flags) ? (ctx.risk_flags as string[]) : [];
+
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-bold text-white flex items-center gap-2">
-            <Bot className="h-6 w-6 text-emerald-400" />
-            <span>Agent Workspace</span>
-          </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Execute agent skills, review model-proposed tool calls, and authorize human-in-the-loop CRM operations.
-          </p>
+    <div className="stack">
+      <PageTitle
+        title="Agent Workspace"
+        description="Execute the Property Intake Agent, inspect source citations and risk flags, approve CRM mutations, and verify Proof of Execution."
+      >
+        <button className="secondary" onClick={loadInitial} disabled={loading}>
+          <RefreshCw size={14} />
+          Refresh
+        </button>
+      </PageTitle>
+
+      <LoadState loading={loading} error={loadError} reload={loadInitial} />
+      {actionError ? (
+        <div role="alert" className="error">
+          {actionError}
         </div>
-        <div className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300">
-          <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          <span>Zero-Trust Tool Execution Enabled</span>
-        </div>
-      </div>
+      ) : null}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Instruction & Inputs */}
-        <div className="space-y-4">
-          <div className="p-5 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
-            <div className="font-semibold text-sm text-white flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-emerald-400" />
-              <span>Skill & Context Configuration</span>
+      <div className="workspace-grid">
+        {/* LEFT PANEL: Input and Context */}
+        <section className="panel stack">
+          <h2>Input & Context</h2>
+          <form onSubmit={handleRun} className="stack">
+            <div className="field">
+              <label htmlFor="workspace-skill">Skill</label>
+              <input id="workspace-skill" value="Property Intake Agent (v1.0.0)" readOnly />
             </div>
-
-            {/* Skill Selector */}
-            <div>
-              <label className="text-xs text-slate-400 font-medium mb-1.5 block">Select Agent Skill</label>
+            <div className="field">
+              <label htmlFor="workspace-document">Document</label>
               <select
-                value={selectedSkill}
-                onChange={(e) => setSelectedSkill(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
-              >
-                <option value="property_intake_agent">Property Intake Agent (Signature Skill)</option>
-                <option value="lead_qualification">Lead Qualification</option>
-                <option value="document_analyst">Document Analyst</option>
-                <option value="follow_up_preparation">Follow-up Preparation</option>
-                <option value="crm_record_matching">CRM Record Matching</option>
-                <option value="task_planner">Task Planner</option>
-              </select>
-            </div>
-
-            {/* Document Selector */}
-            <div>
-              <label className="text-xs text-slate-400 font-medium mb-1.5 block">Attach Document Context</label>
-              <select
+                id="workspace-document"
                 value={selectedDocId}
                 onChange={(e) => setSelectedDocId(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
               >
-                <option value="">No document attached (General Instruction)</option>
-                {documents.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.original_name} ({d.processing_status})
+                <option value="">No document (instruction-only agent turn)</option>
+                {documents.map((doc) => (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.original_name} ({human(doc.processing_status)}){doc.is_demo ? ' [DEMO]' : ''}
                   </option>
                 ))}
               </select>
             </div>
-
-            {/* Instruction TextArea */}
-            <div>
-              <label className="text-xs text-slate-400 font-medium mb-1.5 block">User Instruction</label>
+            <div className="field">
+              <label htmlFor="workspace-instruction">Instruction</label>
               <textarea
+                id="workspace-instruction"
                 rows={4}
                 value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
-                placeholder="Instruct the agent on what to process..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 placeholder:text-slate-600 resize-none"
+                required
               />
             </div>
-
-            {/* Submit Button */}
-            <button
-              onClick={handleRun}
-              disabled={running}
-              className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 transition-all shadow-md shadow-emerald-500/20"
-            >
-              {running ? (
-                <>
-                  <RefreshCw className="h-4 w-4 animate-spin" />
-                  <span>Agent Executing...</span>
-                </>
-              ) : (
-                <>
-                  <Send className="h-4 w-4" />
-                  <span>Execute Workflow</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Right Column (2 Cols): Execution Timeline & Approval Center */}
-        <div className="lg:col-span-2 space-y-6">
-          {/* Pending Approval Card if present */}
-          {pendingApproval && (
-            <div className="p-6 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-4 shadow-xl">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <CheckSquare className="h-5 w-5 text-amber-400" />
-                  <span className="font-bold text-sm text-amber-200">Human Approval Required</span>
-                </div>
-                <span className="text-[11px] font-mono text-slate-400 bg-slate-950/80 px-2 py-0.5 rounded border border-slate-800">
-                  Hash: {pendingApproval.payload_hash?.slice(0, 12)}...
-                </span>
-              </div>
-
-              <p className="text-xs text-slate-300">
-                The agent proposed a CRM write action: <strong className="text-white capitalize">{pendingApproval.proposed_action?.replace(/_/g, " ")}</strong>. Review the verified proposed payload below.
-              </p>
-
-              <div className="bg-slate-950/90 rounded-xl p-4 border border-slate-800/80 font-mono text-xs text-slate-300 overflow-x-auto max-h-48">
-                <pre>{JSON.stringify(pendingApproval.proposed_payload_json, null, 2)}</pre>
-              </div>
-
-              <div className="flex items-center gap-3 pt-2">
+            <div className="actions">
+              <button type="submit" className="primary" disabled={running}>
+                <Play size={14} />
+                {running ? 'Running workflow…' : 'Run workflow'}
+              </button>
+              {wf && (wf.status === 'running' || wf.status === 'paused_for_approval') ? (
                 <button
-                  onClick={() => handleDecideApproval("approve")}
-                  disabled={deciding}
-                  className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all"
+                  type="button"
+                  className="secondary"
+                  onClick={handleCancel}
+                  disabled={cancelling}
                 >
-                  <CheckCircle className="h-3.5 w-3.5" />
-                  <span>Approve & Execute</span>
+                  <XCircle size={14} />
+                  {cancelling ? 'Cancelling…' : 'Cancel execution'}
                 </button>
-                <button
-                  onClick={() => handleDecideApproval("reject")}
-                  disabled={deciding}
-                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-red-400 font-semibold text-xs transition-all border border-slate-700"
-                >
-                  <span>Reject Action</span>
-                </button>
-              </div>
+              ) : null}
             </div>
-          )}
+          </form>
 
-          {/* Workflow Execution Summary */}
-          {workflowResult && (
-            <div className="p-5 rounded-2xl bg-slate-900/60 border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="font-bold text-white">Status:</span>
-                  <span
-                    className={`px-2 py-0.5 rounded font-semibold text-[11px] uppercase ${
-                      workflowResult.status === "completed"
-                        ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                        : workflowResult.status === "paused_for_approval"
-                        ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                        : "bg-red-500/10 text-red-400 border border-red-500/20"
-                    }`}
-                  >
-                    {workflowResult.status}
-                  </span>
-                </div>
-                <span className="text-slate-500 text-[11px]">Workflow ID: {workflowResult.workflow_id}</span>
-              </div>
-
-              {workflowResult.final_summary && (
-                <div className="text-xs text-slate-300 bg-slate-950/60 p-3 rounded-lg border border-slate-800/60 whitespace-pre-wrap leading-relaxed">
-                  {workflowResult.final_summary}
-                </div>
-              )}
+          <div className="stack">
+            <div className="section-head">
+              <h3>Recent executions</h3>
+              <Link href="/documents" className="text-button">
+                Upload document
+              </Link>
             </div>
-          )}
-
-          {/* Timeline Steps */}
-          <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
-            <h3 className="font-bold text-sm text-white flex items-center gap-2">
-              <Clock className="h-4 w-4 text-emerald-400" />
-              <span>Workflow Execution Timeline</span>
-            </h3>
-
-            {timelineSteps.length === 0 ? (
-              <div className="text-center py-12 text-slate-500 text-xs">
-                No active execution steps. Submit an instruction or select a document to start.
-              </div>
+            {workflows.length === 0 ? (
+              <p className="muted">No workflows executed yet.</p>
             ) : (
-              <div className="space-y-4 relative before:absolute before:inset-0 before:left-3 before:w-0.5 before:bg-slate-800">
-                {timelineSteps.map((s, idx) => (
-                  <div key={idx} className="relative flex items-start gap-3 pl-6">
-                    <span className="absolute left-1.5 top-1 h-3.5 w-3.5 rounded-full bg-slate-950 border-2 border-emerald-400" />
-                    <div className="flex-1 bg-slate-950/60 rounded-xl p-3 border border-slate-800/60 text-xs space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-200 capitalize">
-                          Step {s.step_number}: {s.step_type?.replace(/_/g, " ")}
-                        </span>
-                        <span className="text-[10px] text-slate-500">
-                          {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                        </span>
-                      </div>
-                      <div className="bg-slate-900/80 p-2 rounded text-[11px] font-mono text-slate-400 max-h-32 overflow-y-auto">
-                        <pre>{JSON.stringify(s.output_data_json || s.input_data_json, null, 2)}</pre>
-                      </div>
+              <div className="data-list">
+                {workflows.slice(0, 6).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="data-row"
+                    style={{ width: '100%', textAlign: 'left', cursor: 'pointer' }}
+                    onClick={() => loadWorkflowDetail(item.id)}
+                  >
+                    <div>
+                      <strong className="break">
+                        {item.initial_instruction.slice(0, 48)}
+                        {item.initial_instruction.length > 48 ? '…' : ''}
+                      </strong>
+                      <small>{localTime(item.created_at)}</small>
                     </div>
-                  </div>
+                    <div className="actions">
+                      {item.is_demo ? <DemoBadge /> : null}
+                      <Tag value={item.status} />
+                    </div>
+                  </button>
                 ))}
               </div>
             )}
           </div>
-        </div>
+        </section>
+
+        {/* CENTER PANEL: Execution Graph & Steps */}
+        <section className="panel stack">
+          <div className="section-head">
+            <h2>Execution Timeline</h2>
+            {wf ? (
+              <div className="actions">
+                {wf.is_demo ? <DemoBadge /> : null}
+                <Tag value={wf.status} />
+              </div>
+            ) : null}
+          </div>
+
+          {!wf ? (
+            <p className="empty">
+              Select a document and run Property Intake to inspect step-by-step execution checkpoints.
+            </p>
+          ) : (
+            <>
+              {wf.is_demo ? (
+                <div className="banner banner-demo">
+                  Simulated demo run — no real action executed.
+                </div>
+              ) : null}
+
+              <div className="data-list">
+                <div className="data-row">
+                  <div>
+                    <strong>Workflow ID</strong>
+                    <small className="mono break">{wf.id}</small>
+                  </div>
+                  <span className="mono">{providerIdentity.name || 'unrecorded'}</span>
+                </div>
+                {providerIdentity.model ? (
+                  <div className="data-row">
+                    <div>
+                      <strong>Model used</strong>
+                    </div>
+                    <span className="mono break">{providerIdentity.model}</span>
+                  </div>
+                ) : null}
+              </div>
+
+              {wf.error_message ? (
+                <div role="alert" className="error">
+                  {wf.error_message}
+                </div>
+              ) : null}
+
+              {wf.final_summary ? (
+                <div className="panel" style={{ padding: 14 }}>
+                  <small className="muted">Summary</small>
+                  <p style={{ marginTop: 4, whiteSpace: 'pre-wrap' }}>{wf.final_summary}</p>
+                </div>
+              ) : null}
+
+              <div className="stack">
+                {steps.map((step) => (
+                  <div
+                    key={step.id}
+                    className="panel"
+                    style={{ padding: 14, background: 'var(--deep)' }}
+                  >
+                    <div className="section-head">
+                      <strong>
+                        Step {step.step_number}: {human(step.step_type)}
+                      </strong>
+                      <Tag value={step.status} />
+                    </div>
+                    <small className="muted">{localTime(step.created_at)}</small>
+                    {step.output_data_json ? (
+                      <details style={{ marginTop: 8 }}>
+                        <summary>Step output</summary>
+                        <Json value={step.output_data_json} />
+                      </details>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* RIGHT PANEL: Evidence, Approval & Proof of Execution */}
+        <section className="panel stack">
+          <h2>Evidence & Control</h2>
+
+          {riskFlags.length > 0 ? (
+            <div role="alert" className="banner banner-warn">
+              <div className="actions">
+                <AlertTriangle size={16} />
+                <strong>Prompt-injection / Risk signals detected</strong>
+              </div>
+              <ul style={{ margin: '6px 0 0 18px', fontSize: 12 }}>
+                {riskFlags.map((flag, idx) => (
+                  <li key={idx}>{flag}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {Object.keys(sourceEvidence).length > 0 ? (
+            <div className="stack">
+              <h3>Document citations</h3>
+              <div className="data-list">
+                {Object.entries(sourceEvidence).map(([field, ev]) => (
+                  <div key={field} className="data-row">
+                    <div>
+                      <strong className="caps">{human(field)}</strong>
+                      <small className="break">{ev.snippet}</small>
+                    </div>
+                    {ev.page ? <span className="tag">Page {ev.page}</span> : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {approval ? (
+            <div className="panel signature stack" style={{ padding: 16 }}>
+              <div className="section-head">
+                <h3>Human approval gate</h3>
+                <div className="actions">
+                  <Tag value={approval.risk_category} />
+                  <Tag value={approval.status} />
+                </div>
+              </div>
+              <div className="data-list">
+                <div className="data-row">
+                  <div>
+                    <strong>Proposed action</strong>
+                    <small className="mono">{approval.proposed_action}</small>
+                  </div>
+                </div>
+                <div className="data-row">
+                  <div>
+                    <strong>Payload SHA-256 hash</strong>
+                    <small className="mono break">{approval.payload_hash}</small>
+                  </div>
+                </div>
+                <div className="data-row">
+                  <div>
+                    <strong>Expires</strong>
+                    <small>{localTime(approval.expires_at)}</small>
+                  </div>
+                </div>
+              </div>
+              <Json value={approval.proposed_payload_json} />
+
+              {approval.status === 'pending' && !approval.is_demo ? (
+                <div className="stack">
+                  <label>
+                    Reviewer notes
+                    <input
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Optional justification for audit log"
+                    />
+                  </label>
+                  <div className="actions">
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => handleDecide('approve')}
+                      disabled={deciding}
+                    >
+                      <CheckCircle2 size={15} />
+                      Approve & execute
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => handleDecide('reject')}
+                      disabled={deciding}
+                    >
+                      <XCircle size={15} />
+                      Reject action
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {receipt ? (
+            <div className="panel stack" style={{ padding: 16 }}>
+              <div className="section-head">
+                <h3>Proof of Execution</h3>
+                <Tag value="completed" />
+              </div>
+              <div className="data-list">
+                <div className="data-row">
+                  <div>
+                    <strong>Receipt SHA-256</strong>
+                    <small className="mono break">{receipt.receipt_hash}</small>
+                  </div>
+                </div>
+                <div className="data-row">
+                  <div>
+                    <strong>Provider & model</strong>
+                    <small className="mono">
+                      {receipt.provider || 'unknown'} / {receipt.model || 'unknown'}
+                    </small>
+                  </div>
+                </div>
+                <div className="data-row">
+                  <div>
+                    <strong>Executed at</strong>
+                    <small>{localTime(receipt.executed_at)}</small>
+                  </div>
+                </div>
+              </div>
+
+              <div className="actions">
+                <button type="button" className="primary" onClick={downloadReceipt}>
+                  <Download size={14} />
+                  Download receipt
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={handleVerifyReceipt}
+                  disabled={verifyingReceipt}
+                >
+                  <ShieldCheck size={14} />
+                  {verifyingReceipt ? 'Verifying…' : 'Verify integrity'}
+                </button>
+              </div>
+
+              {verification ? (
+                <div className={verification.verified ? 'banner banner-demo' : 'error'}>
+                  <strong>
+                    {verification.verified
+                      ? 'Integrity verified against database read-back'
+                      : 'Receipt integrity verification failed'}
+                  </strong>
+                  <div style={{ fontSize: 12, marginTop: 4 }}>
+                    Hash matches: {String(verification.hash_matches)} · Approval verified:{' '}
+                    {String(verification.approval_verified)} · DB read-back:{' '}
+                    {String(verification.database_verified)} · Audit events:{' '}
+                    {verification.audit_event_count ?? 0}
+                  </div>
+                </div>
+              ) : null}
+
+              <details>
+                <summary>Inspect canonical receipt JSON</summary>
+                <Json value={receipt} />
+              </details>
+            </div>
+          ) : null}
+
+          {!approval && !receipt && Object.keys(sourceEvidence).length === 0 ? (
+            <div className="muted actions">
+              <FileText size={16} />
+              <span>Evidence citations, approval requests, and verified receipts appear here.</span>
+            </div>
+          ) : null}
+        </section>
       </div>
     </div>
   );

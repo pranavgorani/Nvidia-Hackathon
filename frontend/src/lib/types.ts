@@ -1,0 +1,200 @@
+export type Fields = Record<string, unknown>;
+
+export interface Profile {
+  user: { full_name: string; email: string };
+  current_organization: { id: string; name: string; role: string };
+}
+
+export interface Provider {
+  name: string;
+  model: string | null;
+  status: string;
+  verified?: boolean;
+  infrastructure?: string;
+  response_model?: string;
+  checked_at?: string;
+  error?: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  action_type: string;
+  tool_name?: string;
+  actor_email?: string;
+  workflow_id?: string;
+  resource_type?: string;
+  resource_id?: string;
+  approval_id?: string;
+  outcome: string;
+  timestamp: string;
+  details_json?: Fields;
+  correlation_id: string;
+  is_demo?: boolean;
+}
+
+export interface Lead {
+  id: string;
+  contact_name: string;
+  email?: string;
+  phone?: string;
+  source?: string;
+  status: string;
+  preferred_location?: string;
+  property_type?: string;
+  budget_range?: string;
+  min_budget?: number;
+  max_budget?: number;
+  bedrooms?: number;
+  property_requirements?: string;
+  priority: string;
+  is_demo?: boolean;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface LeadView {
+  lead: Lead;
+  notes: { id: string; content: string; created_at: string }[];
+  tasks: { id: string; title: string; status: string; priority: string; due_date?: string; created_at: string }[];
+  activities: { id: string; summary?: string; details?: string; activity_type: string; created_at: string }[];
+}
+
+export interface Workflow {
+  id: string;
+  skill_id: string;
+  status: string;
+  initial_instruction: string;
+  context_data_json?: Fields;
+  final_summary?: string;
+  error_message?: string;
+  is_demo?: boolean;
+  created_at: string;
+}
+
+export interface Dashboard {
+  success?: boolean;
+  generated_at?: string;
+  metrics: Record<string, number>;
+  lead_status_breakdown?: Record<string, number>;
+  recent_leads?: Lead[];
+  recent_workflows?: Workflow[];
+  recent_activities: AuditEvent[];
+  demo_summary?: {
+    demo_leads: number;
+    real_leads: number;
+    has_demo_records: boolean;
+    all_demo_records: boolean;
+  };
+  ai_provider: Provider;
+}
+
+export interface DocumentRow {
+  id: string;
+  original_name: string;
+  processing_status: string;
+  mime_type: string;
+  file_size: number;
+  storage_path?: string;
+  is_demo?: boolean;
+  created_at: string;
+  raw_text?: string;
+  error_message?: string;
+}
+
+export interface Approval {
+  id: string;
+  workflow_id: string;
+  proposed_action: string;
+  proposed_payload_json: Fields;
+  status: string;
+  risk_category: string;
+  expires_at: string;
+  payload_hash: string;
+  requesting_user_id?: string;
+  approver_notes?: string;
+  execution_result_json?: Fields;
+  is_demo?: boolean;
+  created_at?: string;
+}
+
+export interface Step {
+  id: string;
+  step_number: number;
+  step_type: string;
+  status: string;
+  created_at: string;
+  input_data_json?: Fields;
+  output_data_json?: Fields;
+}
+
+export interface WorkflowView {
+  workflow: Workflow;
+  steps: Step[];
+  approval?: Approval | null;
+  receipt_available?: boolean;
+}
+
+export interface Receipt extends Fields {
+  workflow_id: string;
+  receipt_hash: string;
+  provider?: string;
+  model?: string;
+  executed_at?: string;
+  operation: unknown;
+  database_verification: unknown;
+}
+
+export interface ReceiptVerification {
+  verified: boolean;
+  receipt_hash: string;
+  expected_hash?: string;
+  hash_matches?: boolean;
+  approval_verified?: boolean;
+  database_verified?: boolean;
+  audit_event_count?: number;
+}
+
+export interface Skill {
+  id?: string;
+  skill_id: string;
+  name: string;
+  description: string;
+  version: string;
+  is_enabled: boolean;
+  allowed_tools_json: string[];
+  approval_policy_json?: Fields;
+}
+
+export interface PagedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface DemoStatus {
+  allowed: boolean;
+  demo_leads: number;
+  real_leads: number;
+  demo_documents: number;
+  demo_workflows: number;
+  demo_approvals: number;
+  demo_audit_events: number;
+}
+
+export type Extraction = { id: string; review_status: string; field_metadata_json?: Fields } & Fields;
+
+export function human(value: string) {
+  return value.replace(/_/g, ' ');
+}
+
+export function localTime(value?: string) {
+  if (!value) return 'Unavailable';
+  const date = new Date(/(Z|[+-]\d\d:\d\d)$/i.test(value) ? value : value + 'Z');
+  return Number.isNaN(date.getTime()) ? 'Unavailable' : date.toLocaleString();
+}
+
+export function message(error: unknown) {
+  return error instanceof Error ? error.message : 'The request could not be completed.';
+}

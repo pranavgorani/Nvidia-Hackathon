@@ -133,8 +133,15 @@ class CRMService:
         organization_id: str,
         data: Dict[str, Any],
         actor_id: Optional[str],
-        session: AsyncSession
+        session: AsyncSession,
+        commit: bool = True
     ) -> Lead:
+        if data.get("contact_id"):
+            contact = await session.scalar(select(Contact.id).where(
+                Contact.id == data["contact_id"], Contact.organization_id == organization_id
+            ))
+            if not contact:
+                raise ValueError("Contact not found in organization.")
         min_b = parse_budget_number(data.get("min_budget"))
         max_b = parse_budget_number(data.get("max_budget"))
         budget_range_val = data.get("budget_range")
@@ -172,8 +179,9 @@ class CRMService:
             created_by_id=actor_id
         )
         session.add(activity)
-        await session.commit()
-        await session.refresh(lead)
+        await session.flush()
+        if commit:
+            await session.commit()
         return lead
 
     async def update_lead(
@@ -182,7 +190,8 @@ class CRMService:
         lead_id: str,
         data: Dict[str, Any],
         actor_id: Optional[str],
-        session: AsyncSession
+        session: AsyncSession,
+        commit: bool = True
     ) -> Lead:
         stmt = select(Lead).where(and_(Lead.id == lead_id, Lead.organization_id == organization_id))
         res = await session.execute(stmt)
@@ -192,7 +201,9 @@ class CRMService:
 
         changes = []
         for key, value in data.items():
-            if hasattr(lead, key) and value is not None:
+            if key in {"status", "priority", "preferred_location", "budget_range", "property_requirements", "bedrooms", "property_type", "next_follow_up"} and value is not None:
+                if key == "next_follow_up":
+                    value = datetime.fromisoformat(value)
                 old_val = getattr(lead, key)
                 if old_val != value:
                     setattr(lead, key, value)
@@ -209,22 +220,30 @@ class CRMService:
             )
             session.add(activity)
 
-        await session.commit()
-        await session.refresh(lead)
+        await session.flush()
+        if commit:
+            await session.commit()
         return lead
 
     async def create_task(
         self,
         organization_id: str,
         data: Dict[str, Any],
-        session: AsyncSession
+        session: AsyncSession,
+        commit: bool = True
     ) -> Task:
+        if data.get("lead_id"):
+            lead = await session.scalar(select(Lead.id).where(
+                Lead.id == data["lead_id"], Lead.organization_id == organization_id
+            ))
+            if not lead:
+                raise ValueError("Lead not found in organization.")
         due_dt = None
         if data.get("due_date"):
             try:
                 due_dt = datetime.fromisoformat(data["due_date"].replace("Z", "+00:00"))
-            except Exception:
-                due_dt = None
+            except ValueError as exc:
+                raise ValueError("Due date must be an ISO date or timestamp.") from exc
 
         task = Task(
             organization_id=organization_id,
@@ -236,8 +255,9 @@ class CRMService:
             status="pending"
         )
         session.add(task)
-        await session.commit()
-        await session.refresh(task)
+        await session.flush()
+        if commit:
+            await session.commit()
         return task
 
 crm_service = CRMService()

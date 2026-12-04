@@ -71,8 +71,18 @@ async def get_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
 
-    # Check if extraction exists
-    e_stmt = select(DocumentExtraction).where(DocumentExtraction.document_id == document_id)
+    # Check if latest extraction exists
+    e_stmt = (
+        select(DocumentExtraction)
+        .where(
+            and_(
+                DocumentExtraction.document_id == document_id,
+                DocumentExtraction.organization_id == member.organization_id,
+            )
+        )
+        .order_by(DocumentExtraction.created_at.desc(), DocumentExtraction.id.desc())
+        .limit(1)
+    )
     e_res = await db.execute(e_stmt)
     extraction = e_res.scalar_one_or_none()
 
@@ -102,9 +112,17 @@ async def get_document_extraction(
     member: CurrentMemberContext = Depends(get_current_member),
     db: AsyncSession = Depends(get_db)
 ):
-    stmt = select(DocumentExtraction).where(
-        and_(DocumentExtraction.document_id == document_id, DocumentExtraction.organization_id == member.organization_id)
-    ).order_by(DocumentExtraction.created_at.desc())
+    stmt = (
+        select(DocumentExtraction)
+        .where(
+            and_(
+                DocumentExtraction.document_id == document_id,
+                DocumentExtraction.organization_id == member.organization_id,
+            )
+        )
+        .order_by(DocumentExtraction.created_at.desc(), DocumentExtraction.id.desc())
+        .limit(1)
+    )
     res = await db.execute(stmt)
     extraction = res.scalar_one_or_none()
     if not extraction:
@@ -118,12 +136,18 @@ async def review_extraction(
     member: CurrentMemberContext = Depends(get_current_member),
     db: AsyncSession = Depends(get_db)
 ):
-    extraction = await document_intelligence_service.update_reviewed_extraction(
-        extraction_id=extraction_id,
-        updated_fields=req.updated_fields,
-        modified_by_id=member.user_id,
-        change_reason=req.change_reason or "Review modification",
-        session=db
-    )
-    return extraction
+    try:
+        extraction = await document_intelligence_service.update_reviewed_extraction(
+            extraction_id=extraction_id,
+            organization_id=member.organization_id,
+            updated_fields=req.updated_fields,
+            modified_by_id=member.user_id,
+            change_reason=req.change_reason or "Review modification",
+            session=db
+        )
+        return extraction
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 

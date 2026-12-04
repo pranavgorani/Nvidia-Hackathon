@@ -1,95 +1,182 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ScrollText, Filter, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
-import { api } from "@/lib/api";
+import { useCallback, useEffect, useState } from 'react';
+import { ChevronLeft, ChevronRight, Download, RefreshCw } from 'lucide-react';
+import { api } from '@/lib/api';
+import { human, localTime, message, type AuditEvent, type PagedResponse } from '@/lib/types';
+import { DemoBadge, Json, LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
 
 export default function AuditPage() {
-  const [logs, setLogs] = useState<any[]>([]);
+  const [paged, setPaged] = useState<PagedResponse<AuditEvent> | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [outcome, setOutcome] = useState('');
+  const [search, setSearch] = useState('');
+
+  const loadLogs = useCallback(async () => {
+    try {
+      setLoading(true);
+      setLoadError('');
+      const res = await api.audit.getLogsPaged({
+        page,
+        page_size: pageSize,
+        outcome: outcome || undefined,
+        search: search.trim() || undefined,
+      });
+      setPaged(res);
+    } catch (err) {
+      setLoadError(message(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, outcome, search]);
 
   useEffect(() => {
-    async function loadLogs() {
-      try {
-        setLoading(true);
-        const res = await api.audit.getLogs();
-        setLogs(res || []);
-      } catch (e) {
-        console.warn("Could not load audit logs:", e);
-      } finally {
-        setLoading(false);
-      }
-    }
     loadLogs();
-  }, []);
+  }, [loadLogs]);
+
+  const logs = paged?.items || [];
+  const total = paged?.total || 0;
+  const totalPages = paged?.total_pages || 1;
+  const rangeStart = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const rangeEnd = Math.min(total, page * pageSize);
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-white flex items-center gap-2">
-          <ScrollText className="h-6 w-6 text-emerald-400" />
-          <span>Audit Trail & Observability</span>
-        </h1>
-        <p className="text-xs text-slate-400 mt-0.5">
-          Tamper-evident, append-only activity log tracking every model proposal, backend authorization, human approval, and tool execution.
-        </p>
-      </div>
+    <div className="stack">
+      <PageTitle
+        title="Audit Trail"
+        description="Append-only record of workflow decisions, tool invocations, approval authorizations, and security rejections."
+      >
+        <button
+          className="secondary"
+          onClick={() => api.audit.exportAudit('json').catch((e) => setActionError(message(e)))}
+        >
+          <Download size={14} />
+          Export JSON
+        </button>
+        <button
+          className="secondary"
+          onClick={() => api.audit.exportAudit('csv').catch((e) => setActionError(message(e)))}
+        >
+          <Download size={14} />
+          Export CSV
+        </button>
+      </PageTitle>
 
-      <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4 shadow-xl">
-        {loading ? (
-          <div className="text-center py-16 text-slate-400 text-xs">Loading audit logs...</div>
-        ) : logs.length === 0 ? (
-          <div className="text-center py-20 text-slate-500 text-xs">No audit events recorded yet.</div>
-        ) : (
-          <div className="space-y-3">
-            {logs.map((log) => {
-              const isSuccess = log.outcome === "success";
-              const isPaused = log.outcome === "paused";
-              return (
-                <div
-                  key={log.id}
-                  className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80 text-xs space-y-2"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
-                          isSuccess
-                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                            : isPaused
-                            ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                            : "bg-red-500/10 text-red-400 border border-red-500/20"
-                        }`}
-                      >
-                        {log.outcome}
-                      </span>
-                      <strong className="text-white capitalize text-sm">
-                        {log.action_type?.replace(/_/g, " ")}
-                      </strong>
+      <LoadState loading={loading} error={loadError} reload={loadLogs} />
+      {actionError ? (
+        <div role="alert" className="error">
+          {actionError}
+        </div>
+      ) : null}
+
+      <section className="panel filters">
+        <label>
+          Search action, tool, correlation ID
+          <input
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Search audit events…"
+          />
+        </label>
+        <label>
+          Outcome
+          <select
+            value={outcome}
+            onChange={(e) => {
+              setOutcome(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All outcomes</option>
+            <option value="success">Success</option>
+            <option value="paused">Paused</option>
+            <option value="failure">Failure</option>
+          </select>
+        </label>
+        <label>
+          Page size
+          <select
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+            }}
+          >
+            <option value={10}>10 / page</option>
+            <option value={25}>25 / page</option>
+            <option value={50}>50 / page</option>
+            <option value={100}>100 / page</option>
+          </select>
+        </label>
+        <button className="secondary" onClick={loadLogs} disabled={loading}>
+          <RefreshCw size={14} />
+          Refresh
+        </button>
+      </section>
+
+      {paged ? (
+        <section className="panel stack">
+          {logs.length === 0 ? (
+            <p className="empty">No audit events recorded for these filters.</p>
+          ) : (
+            <div className="data-list">
+              {logs.map((ev) => (
+                <div key={ev.id} className="data-row" style={{ alignItems: 'flex-start' }}>
+                  <div style={{ flex: 1 }}>
+                    <div className="actions">
+                      <Tag value={ev.outcome} />
+                      {ev.is_demo ? <DemoBadge /> : null}
+                      <strong className="caps">{human(ev.action_type)}</strong>
                     </div>
-                    <span className="text-[11px] text-slate-500">
-                      {new Date(log.timestamp).toLocaleString()}
-                    </span>
+                    <small className="mono break">
+                      Tool: {ev.tool_name || 'none'} · Resource: {ev.resource_type || 'none'}:
+                      {ev.resource_id || '-'} · Correlation: {ev.correlation_id}
+                    </small>
+                    {ev.details_json && Object.keys(ev.details_json).length > 0 ? (
+                      <details style={{ marginTop: 6 }}>
+                        <summary>Event details</summary>
+                        <Json value={ev.details_json} />
+                      </details>
+                    ) : null}
                   </div>
-
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] text-slate-400 bg-slate-900/50 p-2.5 rounded-lg border border-slate-800/60">
-                    <div>Tool: <span className="text-slate-200 font-mono">{log.tool_name || "N/A"}</span></div>
-                    <div>Resource: <span className="text-slate-200">{log.resource_type || "N/A"}</span></div>
-                    <div>Actor: <span className="text-slate-200">{log.actor_email || "System/Agent"}</span></div>
-                    <div>Correlation: <span className="text-slate-400 font-mono">{log.correlation_id?.slice(0, 8)}...</span></div>
-                  </div>
-
-                  {log.details_json && Object.keys(log.details_json).length > 0 && (
-                    <div className="font-mono text-[10px] text-slate-400 bg-slate-950 p-2 rounded border border-slate-800/80 max-h-24 overflow-y-auto">
-                      <pre>{JSON.stringify(log.details_json, null, 2)}</pre>
-                    </div>
-                  )}
+                  <small className="muted">{localTime(ev.timestamp)}</small>
                 </div>
-              );
-            })}
+              ))}
+            </div>
+          )}
+
+          <div className="pagination">
+            <span>
+              Showing {rangeStart}–{rangeEnd} of {total} events (Page {page} of {totalPages})
+            </span>
+            <div className="actions">
+              <button
+                className="secondary"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft size={14} />
+                Previous
+              </button>
+              <button
+                className="secondary"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next
+                <ChevronRight size={14} />
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+        </section>
+      ) : null}
     </div>
   );
 }

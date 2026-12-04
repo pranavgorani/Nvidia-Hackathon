@@ -1,9 +1,10 @@
 import re
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 
 from app.core.database import get_db
 from app.core.security import verify_password, get_password_hash, create_access_token
@@ -14,9 +15,23 @@ router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
 class RegisterRequest(BaseModel):
     email: EmailStr
-    full_name: str
-    password: str
-    organization_name: Optional[str] = "My Real Estate Team"
+    full_name: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=8, max_length=72)
+    organization_name: str = Field(default="My Real Estate Team", min_length=1, max_length=255)
+
+    @field_validator("full_name", "organization_name")
+    @classmethod
+    def nonblank(cls, value):
+        if not value.strip():
+            raise ValueError("Enter a name.")
+        return value.strip()
+
+    @field_validator("password")
+    @classmethod
+    def password_length(cls, value):
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password exceeds the 72-byte limit.")
+        return value
 
 class LoginRequest(BaseModel):
     email: EmailStr
@@ -32,22 +47,26 @@ class TokenResponse(BaseModel):
 @router.post("/register", response_model=TokenResponse)
 async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
     # Check existing user
-    stmt = select(User).where(User.email == req.email)
+    stmt = select(User).where(func.lower(User.email) == req.email.lower())
     res = await db.execute(stmt)
-    if res.scalar_one_or_none():
+    if res.first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="An account with this email address already exists."
         )
 
     user = User(
-        email=req.email,
+        email=req.email.lower(),
         full_name=req.full_name,
         hashed_password=get_password_hash(req.password),
         is_active=True
     )
     db.add(user)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "An account with this email address already exists.") from exc
 
     # Create default organization
     slug = re.sub(r"[^a-z0-9]+", "-", req.organization_name.lower()).strip("-") or "org"
@@ -73,11 +92,14 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
 
 @router.post("/login", response_model=TokenResponse)
 async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
-    stmt = select(User).where(User.email == req.email)
+    stmt = select(User).where(func.lower(User.email) == req.email.lower())
     res = await db.execute(stmt)
-    user = res.scalar_one_or_none()
+    users = res.scalars().all()
+    user = next((candidate for candidate in users if candidate.email == req.email), None)
+    if not user and len(users) == 1:
+        user = users[0]
 
-    if not user or not verify_password(req.password, user.hashed_password):
+    if not user or not user.is_active or len(req.password.encode("utf-8")) > 72 or not verify_password(req.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password."

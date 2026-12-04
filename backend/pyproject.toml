@@ -1,18 +1,20 @@
 [project]
 name = "docuflow-backend"
 version = "1.0.0"
-description = "DocuFlow AI Agent OS Backend with Google Gemini API"
+description = "DocuFlow AI Agent OS backend"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
-    "pydantic>=2.9.0",
+    "pydantic[email]>=2.9.0",
+    "jsonschema>=4.23",
     "pydantic-settings>=2.5.0",
     "google-genai>=1.0.0",
     "sqlalchemy[asyncio]>=2.0.35",
     "greenlet>=3.1.0",
     "aiosqlite>=0.20.0",
+    "asyncpg>=0.30.0",
     "python-jose[cryptography]>=3.3.0",
     "passlib[bcrypt]>=1.7.4",
     "bcrypt<4.1.0",

@@ -31,21 +31,37 @@ class PropertyInquiryExtractionSchema(BaseModel):
     requirements: ExtractedFieldDetail = Field(default_factory=ExtractedFieldDetail)
     inquiry_date: ExtractedFieldDetail = Field(default_factory=ExtractedFieldDetail)
 
+EDITABLE_EXTRACTION_FIELDS = {
+    "customer_name",
+    "email",
+    "phone",
+    "inquiry_source",
+    "preferred_location",
+    "property_type",
+    "budget",
+    "bedrooms",
+    "preference",
+    "requirements",
+    "inquiry_date",
+}
+
+
 class DocumentIntelligenceService:
     def extract_text_from_file(self, file_path: str, mime_type: str) -> Tuple[str, int]:
         """
-        Extracts raw text and total page count using pypdf for PDF documents.
+        Extracts raw text and total page count from PDF, TXT, CSV, or image documents.
         """
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"Document file not found at {file_path}")
 
         extracted_text = ""
         page_count = 1
+        lower_path = file_path.lower()
 
-        if mime_type == "application/pdf" or file_path.lower().endswith(".pdf"):
+        if mime_type == "application/pdf" or lower_path.endswith(".pdf"):
             try:
                 reader = PdfReader(file_path)
-                page_count = len(reader.pages)
+                page_count = len(reader.pages) or 1
                 pages_text = []
                 for idx, page in enumerate(reader.pages):
                     text = page.extract_text() or ""
@@ -54,6 +70,13 @@ class DocumentIntelligenceService:
             except Exception as e:
                 logger.warning(f"Error parsing PDF with pypdf: {e}")
                 extracted_text = f"Binary PDF document (length: {os.path.getsize(file_path)} bytes)"
+        elif mime_type in ("text/plain", "text/csv") or lower_path.endswith((".txt", ".csv")):
+            with open(file_path, "r", encoding="utf-8-sig", errors="replace") as handle:
+                text = handle.read().strip()
+            if "--- Page " in text:
+                extracted_text = text
+            else:
+                extracted_text = f"--- Page 1 ---\n{text}"
         else:
             extracted_text = f"Image Document: {os.path.basename(file_path)}"
 
@@ -103,8 +126,13 @@ class DocumentIntelligenceService:
                 system_instruction="You are an enterprise document intelligence parser extracting structured property inquiries with evidence."
             )
 
-            # Build metadata dictionary
-            metadata_dict = {}
+            # Build metadata dictionary including provider provenance
+            metadata_dict: Dict[str, Any] = {
+                "_provider": {
+                    "name": getattr(ai_provider, "provider_name", "unknown"),
+                    "model": getattr(ai_provider, "model_name", "unknown"),
+                }
+            }
             for field_name in PropertyInquiryExtractionSchema.model_fields.keys():
                 field_data: ExtractedFieldDetail = getattr(structured_result, field_name)
                 metadata_dict[field_name] = {
@@ -169,19 +197,38 @@ class DocumentIntelligenceService:
     async def update_reviewed_extraction(
         self,
         extraction_id: str,
+        organization_id: str,
         updated_fields: Dict[str, Any],
         modified_by_id: str,
         change_reason: str,
         session: AsyncSession
     ) -> DocumentExtraction:
         """
-        Updates extraction with human corrections and stores a traceable revision.
+        Updates editable extraction fields with tenant isolation and traceable revision history.
         """
-        stmt = select(DocumentExtraction).where(DocumentExtraction.id == extraction_id)
+        stmt = select(DocumentExtraction).where(
+            DocumentExtraction.id == extraction_id,
+            DocumentExtraction.organization_id == organization_id,
+        )
         res = await session.execute(stmt)
         extraction = res.scalar_one_or_none()
         if not extraction:
-            raise ValueError(f"Extraction with ID {extraction_id} not found.")
+            raise LookupError(f"Extraction with ID {extraction_id} not found.")
+
+        sanitized_updates: Dict[str, Any] = {}
+        for field, value in updated_fields.items():
+            if field not in EDITABLE_EXTRACTION_FIELDS:
+                raise ValueError(f"Field '{field}' is not editable during extraction review.")
+            if field == "bedrooms":
+                if value in (None, ""):
+                    sanitized_updates[field] = None
+                else:
+                    try:
+                        sanitized_updates[field] = int(value)
+                    except (ValueError, TypeError) as exc:
+                        raise ValueError("Bedrooms must be a valid integer.") from exc
+            else:
+                sanitized_updates[field] = None if value == "" else value
 
         # Snapshot current state
         previous_data = {
@@ -194,21 +241,30 @@ class DocumentIntelligenceService:
             "bedrooms": extraction.bedrooms,
             "preference": extraction.preference,
             "requirements": extraction.requirements,
+            "inquiry_source": extraction.inquiry_source,
+            "inquiry_date": extraction.inquiry_date,
         }
 
-        # Apply updates
-        for field, value in updated_fields.items():
-            if hasattr(extraction, field):
-                setattr(extraction, field, value)
+        # Apply allowlisted updates
+        for field, value in sanitized_updates.items():
+            setattr(extraction, field, value)
 
         extraction.review_status = "reviewed"
+        doc = await session.scalar(
+            select(Document).where(
+                Document.id == extraction.document_id,
+                Document.organization_id == organization_id,
+            )
+        )
+        if doc and extraction.customer_name and (extraction.email or extraction.phone):
+            doc.processing_status = "completed"
 
         # Record revision
         rev = DocumentExtractionRevision(
             extraction_id=extraction.id,
             modified_by_id=modified_by_id,
             previous_data_json=previous_data,
-            new_data_json=updated_fields,
+            new_data_json=sanitized_updates,
             change_reason=change_reason
         )
         session.add(rev)

@@ -23,7 +23,8 @@ class AuditService:
         error_category: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
         correlation_id: Optional[str] = None,
-        session: Optional[AsyncSession] = None
+        session: Optional[AsyncSession] = None,
+        commit: bool = True
     ) -> AuditEvent:
         """
         Records an append-only audit log entry.
@@ -56,8 +57,9 @@ class AuditService:
         )
         if session:
             session.add(event)
-            await session.commit()
-            await session.refresh(event)
+            await session.flush()
+            if commit:
+                await session.commit()
 
         logger.info(
             f"AUDIT: [{outcome.upper()}] {action_type} by actor={actor_email or actor_id or 'system'} "

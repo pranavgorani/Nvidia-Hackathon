@@ -1,80 +1,71 @@
-import os
+import codecs
 import uuid
+from pathlib import Path
+
 import aiofiles
-from fastapi import UploadFile, HTTPException
+from fastapi import HTTPException, UploadFile
+
 from app.core.config import settings
 
-ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
-ALLOWED_MIME_TYPES = {
-    "application/pdf",
-    "image/png",
-    "image/jpeg",
-    "image/pjpeg"
+
+FORMATS = {
+    ".pdf": ("application/pdf", b"%PDF-"),
+    ".png": ("image/png", b"\x89PNG\r\n\x1a\n"),
+    ".jpg": ("image/jpeg", b"\xff\xd8\xff"),
+    ".jpeg": ("image/jpeg", b"\xff\xd8\xff"),
+    ".txt": ("text/plain", b""),
+    ".csv": ("text/csv", b""),
 }
 
-# Magic signatures
-MAGIC_SIGNATURES = {
-    b"%PDF": "application/pdf",
-    b"\x89PNG\r\n\x1a\n": "image/png",
-    b"\xff\xd8\xff": "image/jpeg"
-}
 
 class StorageService:
     def __init__(self, upload_dir: str = settings.STORAGE_PATH):
         self.upload_dir = upload_dir
-        os.makedirs(self.upload_dir, exist_ok=True)
 
     async def save_upload(self, file: UploadFile, org_id: str) -> dict:
-        filename = file.filename or "unknown"
-        ext = os.path.splitext(filename)[1].lower()
-
-        if ext not in ALLOWED_EXTENSIONS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File extension '{ext}' not supported. Allowed: PDF, PNG, JPG, JPEG."
-            )
-
-        # Read first 16 bytes for magic signature validation
+        filename = Path((file.filename or "").replace("\\", "/")).name
+        suffix = Path(filename).suffix.lower()
+        if not filename or len(filename) > 255 or suffix not in FORMATS:
+            raise HTTPException(400, "Upload a PDF, PNG, JPEG, CSV or UTF-8 TXT file with a valid filename.")
+        mime, signature = FORMATS[suffix]
+        claimed = (file.content_type or "").split(";")[0].lower()
+        if claimed == "image/pjpeg":
+            claimed = "image/jpeg"
+        if suffix == ".csv" and claimed in ("application/vnd.ms-excel", "text/plain"):
+            claimed = "text/csv"
+        if claimed not in ("", mime, "application/octet-stream"):
+            raise HTTPException(400, "The file extension and declared media type do not match.")
         header = await file.read(16)
+        if not header or not header.startswith(signature):
+            raise HTTPException(400, "The file signature does not match its extension.")
         await file.seek(0)
+        root = Path(self.upload_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        opaque_name = f"{uuid.uuid4().hex}{suffix}"
+        path = root / opaque_name
+        count = 0
+        decoder = codecs.getincrementaldecoder("utf-8-sig")() if suffix in (".txt", ".csv") else None
+        try:
+            async with aiofiles.open(path, "xb") as output:
+                while chunk := await file.read(64 * 1024):
+                    count += len(chunk)
+                    if count > settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024:
+                        raise HTTPException(413, f"Uploads are limited to {settings.MAX_UPLOAD_SIZE_MB} MB.")
+                    if decoder:
+                        if b"\0" in chunk:
+                            raise HTTPException(400, "Text uploads must contain UTF-8 text.")
+                        decoder.decode(chunk)
+                    await output.write(chunk)
+                if decoder:
+                    decoder.decode(b"", final=True)
+        except UnicodeDecodeError as exc:
+            path.unlink(missing_ok=True)
+            raise HTTPException(400, "Text uploads must contain UTF-8 text.") from exc
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return {"opaque_filename": opaque_name, "original_name": filename, "mime_type": mime,
+                "file_size": count, "storage_path": str(path)}
 
-        is_valid_magic = False
-        for magic, _ in MAGIC_SIGNATURES.items():
-            if header.startswith(magic):
-                is_valid_magic = True
-                break
-
-        if not is_valid_magic:
-            raise HTTPException(
-                status_code=400,
-                detail="File signature validation failed. File content does not match allowed PDF or image types."
-            )
-
-        # Generate opaque storage name
-        opaque_name = f"{org_id}_{uuid.uuid4().hex}{ext}"
-        storage_path = os.path.join(self.upload_dir, opaque_name)
-
-        total_size = 0
-        max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-
-        async with aiofiles.open(storage_path, "wb") as out_file:
-            while chunk := await file.read(1024 * 64):
-                total_size += len(chunk)
-                if total_size > max_bytes:
-                    os.remove(storage_path)
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"File size exceeds maximum allowed limit of {settings.MAX_UPLOAD_SIZE_MB}MB."
-                    )
-                await out_file.write(chunk)
-
-        return {
-            "opaque_filename": opaque_name,
-            "original_name": filename,
-            "mime_type": file.content_type or "application/octet-stream",
-            "file_size": total_size,
-            "storage_path": storage_path
-        }
 
 storage_service = StorageService()
-
