@@ -12,6 +12,7 @@ import {
   type Extraction,
 } from '@/lib/types';
 import { DemoBadge, LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
+import DocumentPipeline from '@/components/three/DocumentPipeline';
 
 const EDITABLE_KEYS = [
   'customer_name',
@@ -35,6 +36,8 @@ export default function DocumentsPage() {
   const [savingReview, setSavingReview] = useState(false);
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [viewLayout, setViewLayout] = useState<'list' | 'grid'>('list');
+  const [dragging, setDragging] = useState(false);
   const [selectedDoc, setSelectedDoc] = useState<DocumentRow | null>(null);
   const [extraction, setExtraction] = useState<Extraction | null>(null);
   const [editFields, setEditFields] = useState<Record<string, string>>({});
@@ -94,9 +97,7 @@ export default function DocumentsPage() {
     return () => window.removeEventListener('docuflow-data-updated', onRefresh);
   }, [loadDocs]);
 
-  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function uploadSingleFile(file: File) {
     try {
       setUploading(true);
       setActionError('');
@@ -110,8 +111,21 @@ export default function DocumentsPage() {
       setActionError(message(err));
     } finally {
       setUploading(false);
-      e.target.value = '';
     }
+  }
+
+  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await uploadSingleFile(file);
+    e.target.value = '';
+  }
+
+  async function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) await uploadSingleFile(file);
   }
 
   async function handleProcess(docId: string) {
@@ -199,6 +213,23 @@ export default function DocumentsPage() {
       ) : null}
       {statusMessage ? <div className="banner banner-demo">{statusMessage}</div> : null}
 
+      <div
+        className={`upload-dropzone ${dragging ? 'dragging' : ''}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        <Upload size={22} />
+        <strong>Drag & drop an inquiry document or click to browse</strong>
+        <small className="muted">Supports PDF, PNG, JPEG, TXT, and CSV (max 25 MB)</small>
+      </div>
+
+      <DocumentPipeline status={selectedDoc?.processing_status || 'uploaded'} />
+
       <section className="panel filters">
         <label>
           Search filename
@@ -219,6 +250,13 @@ export default function DocumentsPage() {
           </select>
         </label>
         <div className="actions">
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => setViewLayout(viewLayout === 'list' ? 'grid' : 'list')}
+          >
+            {viewLayout === 'list' ? 'Grid view' : 'List view'}
+          </button>
           <button className="secondary" onClick={loadDocs} disabled={loading}>
             <RefreshCw size={14} />
             Refresh
@@ -235,21 +273,24 @@ export default function DocumentsPage() {
           {filteredDocs.length === 0 ? (
             <p className="empty">No documents match the current filters.</p>
           ) : (
-            <div className="data-list">
+            <div
+              className={viewLayout === 'grid' ? 'grid-two' : 'data-list'}
+              style={viewLayout === 'grid' ? { gap: 10 } : undefined}
+            >
               {filteredDocs.map((doc) => (
                 <button
                   key={doc.id}
                   type="button"
                   onClick={() => openDocument(doc.id)}
-                  className="data-row"
+                  className={viewLayout === 'grid' ? 'panel' : 'data-row'}
                   style={{
                     width: '100%',
                     textAlign: 'left',
                     cursor: 'pointer',
-                    background: selectedDoc?.id === doc.id ? '#1b241d' : 'transparent',
-                    paddingLeft: 8,
-                    paddingRight: 8,
-                    borderRadius: 6,
+                    background: selectedDoc?.id === doc.id ? 'var(--selected-nav)' : 'transparent',
+                    borderColor: selectedDoc?.id === doc.id ? 'var(--nvidia-green)' : undefined,
+                    padding: viewLayout === 'grid' ? 12 : '12px 8px',
+                    borderRadius: 8,
                   }}
                 >
                   <div>

@@ -92,9 +92,12 @@ async function decide(run, label) {
 }
 
 try {
-  // 1. Fresh browser session opens directly into Overview dashboard (NO login screen!)
+  // 1. Fresh browser session opens directly into Arctic Light Overview dashboard (NO login screen!)
   await visit('/');
   await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Intelligence into Action.', exact: true }).waitFor();
+  const initialTheme = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  assert.equal(initialTheme, 'light', 'Light theme must be the default');
   assert.equal(await page.getByText('Sign in to DocuFlow').count(), 0, 'Auth screen must not block initial visit');
 
   // 2. Background automatic guest session establishes & expands to 100 synthetic demo leads
@@ -160,10 +163,13 @@ try {
   const dashboard = await request('/api/dashboard/metrics');
   assert.equal(dashboard.ai_provider.name, 'deterministic', 'Use a dedicated local deterministic QA backend.');
 
-  // 7. End-to-end intake -> approval -> CRM persistence -> receipt verification -> rejection
+  // 7. End-to-end intake -> Digital Twin simulation -> approval -> CRM persistence -> receipt verification -> rejection
   const first = await uploadAndRun('Mira Patel', 'mira.patel@example.com');
   assert.equal((await request('/api/crm/leads')).length, 0);
   await visit('/workspace?workflow=' + first.run.workflow_id);
+  await button('Simulate Digital Twin').click();
+  await page.getByText('mutated: false', { exact: false }).waitFor();
+  assert.equal((await request('/api/crm/leads')).length, 0, 'Digital Twin preview must not mutate CRM');
   await button('Approve & execute').waitFor();
   await snap('approval-review');
   const accepted = await decide(first.run, 'Approve & execute');
@@ -206,6 +212,27 @@ try {
       if (width === 360 || width === 1440) await snap((path.slice(1) || 'overview') + '-' + width);
     }
   }
+
+  // 8b. Verify Knowledge Graph, Security Sentinel, Copilot Drawer & Theme persistence
+  await visit('/audit');
+  await button('Knowledge Graph').click();
+  await page.getByRole('heading', { name: 'Tenant Knowledge Graph', exact: true }).waitFor();
+  await button('Security Sentinel').click();
+  await page.getByRole('heading', { name: 'AI Security Sentinel', exact: true }).waitFor();
+
+  await page.getByRole('button', { name: /Copilot/ }).click();
+  await page.getByPlaceholder('Ask Copilot about this workspace…').fill('Summarize workspace status');
+  await page.getByRole('button', { name: 'Send prompt', exact: true }).click();
+  await page.getByText('Workspace has', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Close Copilot', exact: true }).click();
+
+  await visit('/settings');
+  await button('Dark (Optional)').click();
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
+  await button('Light (Default)').click();
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'light');
 
   // 9. Demo seed + safe reset preserving Mira Patel
   await visit('/settings');

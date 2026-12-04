@@ -34,3 +34,11 @@
 - [x] Build deterministic local browser sandbox fallback (`frontend/src/lib/sandbox.ts`) with explicit UI labeling when live backend is `503`/offline
 - [x] Add optional Sign-in / Create account panel in `/settings#account`, skeleton loaders (`ConsoleUI.tsx`), and Contacts/Properties/Follow-up Tasks tabs in `/crm`
 - [x] Verify 35 `pytest` tests, `alembic upgrade head`, `tsc`, `eslint`, `next build`, and updated Playwright E2E (`browser.mjs`)
+
+## P4 — NVIDIA Arctic Intelligence Light Theme & 3D Neural Edition (`feature/docuflow-neural-intelligence-3d`)
+- [x] Implement centralized Arctic Light theme CSS variables (`#FAFCF9`/`#F5F8F4`/`#FFFFFF`/`#76B900`/`#B4EF45`/`#17231C`), `Inter` + `Space Grotesk` + `JetBrains Mono` fonts, and persisted Light/Dark/System theme switching
+- [x] Redesign collapsible sage-white `Sidebar` & command `Header` with Global Search (`Ctrl+K`), Global AI Copilot (`Ctrl+J`), Voice Commander (Web Speech API + fallback), and Notifications popover
+- [x] Build SSR-safe Three.js `NeuralCore` & `WorkflowUniverse` (`next/dynamic`) plus `DocumentPipeline` and `KnowledgeGraph3D` with WebGL fallback, quality scaling (`low`/`balanced`/`ultra`), and reduced-motion support
+- [x] Add tenant-scoped `/api/intelligence/*` APIs (Knowledge Graph, parameterized NL Analytics, Digital Twin non-mutating preview, Security Sentinel, Model Arena, read-only Copilot) + matching browser sandbox parity
+- [x] Redesign Overview Command Center, 3-panel Workspace + Digital Twin, Document Intelligence Studio, CRM predictive heuristic, Approval comparisons, Model Arena, Audit/Security Explorer, and Settings
+- [x] Verify 37 `pytest` checks, `tsc`, `eslint`, `next build`, and 45 viewport/theme/3D/E2E Playwright checks with zero console/HTTP/overflow errors

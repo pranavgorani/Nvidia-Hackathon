@@ -10,17 +10,22 @@ import {
   Cpu,
   Database,
   FileText,
+  History,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
+  Upload,
   Users,
   Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useResource } from '@/lib/useResource';
-import { localTime, message, type Provider } from '@/lib/types';
+import { localTime, message, type AnalyticsQueryResult, type Provider } from '@/lib/types';
 import { DemoBadge, LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
 import { useProfile } from '@/components/ConsoleShell';
+import { DynamicNeuralCore } from '@/components/three/DynamicThree';
+import type { CorePipelineState } from '@/components/three/NeuralCore';
 
 export default function OverviewPage() {
   const profile = useProfile();
@@ -29,6 +34,9 @@ export default function OverviewPage() {
   const [checkingProvider, setCheckingProvider] = useState(false);
   const [actionError, setActionError] = useState('');
   const [seedingDemo, setSeedingDemo] = useState(false);
+  const [nlQuestion, setNlQuestion] = useState('How many approvals are pending?');
+  const [nlResult, setNlResult] = useState<AnalyticsQueryResult | null>(null);
+  const [nlLoading, setNlLoading] = useState(false);
 
   const runProviderCheck = useCallback(async () => {
     try {
@@ -56,6 +64,23 @@ export default function OverviewPage() {
     }
   }, [reload]);
 
+  const runAnalyticsQuery = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      if (!nlQuestion.trim()) return;
+      try {
+        setNlLoading(true);
+        setActionError('');
+        setNlResult(await api.intelligence.queryAnalytics(nlQuestion.trim()));
+      } catch (err) {
+        setActionError(message(err));
+      } finally {
+        setNlLoading(false);
+      }
+    },
+    [nlQuestion]
+  );
+
   const m = data?.metrics || {};
   const provider = checkedProvider || data?.ai_provider;
   const demoSummary = data?.demo_summary;
@@ -70,24 +95,67 @@ export default function OverviewPage() {
   const statusEntries = Object.entries(statusBreakdown);
   const maxStatusCount = Math.max(1, ...statusEntries.map(([, c]) => c));
 
+  const coreState: CorePipelineState =
+    (m.workflows_running || 0) > 0
+      ? 'executing'
+      : (m.pending_approvals || 0) > 0
+      ? 'paused_for_approval'
+      : (m.verified_operations || 0) > 0
+      ? 'verified'
+      : 'idle';
+
   return (
     <div className="stack">
       <PageTitle
         title="Overview"
-        description="Live operational posture across document intelligence, human approvals, CRM leads, and verified AI execution."
+        description="NVIDIA Arctic Intelligence Command Center across document intelligence, human approvals, CRM leads, and verified AI execution."
       >
-        {data?.generated_at ? (
-          <span className="muted">Updated {localTime(data.generated_at)}</span>
-        ) : null}
+        {data?.generated_at ? <span className="muted">Updated {localTime(data.generated_at)}</span> : null}
         <button className="secondary" onClick={reload} disabled={loading}>
           <RefreshCw size={14} />
           Refresh
         </button>
         <Link href="/workspace" className="primary">
           <WorkflowIcon size={15} />
-          Open workspace
+          Run AI Agent
         </Link>
       </PageTitle>
+
+      {/* Hero Bento Card with 3D Neural Intelligence Core */}
+      <section className="hero-bento">
+        <div className="stack hero-copy">
+          <span className="hero-eyebrow">
+            <Sparkles size={13} />
+            DocuFlow AI Agent OS · Arctic Intelligence
+          </span>
+          <h2>Intelligence into Action.</h2>
+          <p>
+            Orchestrate, automate and verify enterprise workflows through intelligent agents with SHA-256 human
+            approval binding and atomic CRM execution receipts.
+          </p>
+          <div className="actions">
+            <Link href="/workspace" className="primary">
+              <WorkflowIcon size={15} />
+              Run AI Agent
+            </Link>
+            <Link href="/documents" className="secondary">
+              <Upload size={15} />
+              Upload Document
+            </Link>
+            <Link href="/automations" className="secondary">
+              <History size={15} />
+              Explore Workflows
+            </Link>
+          </div>
+        </div>
+
+        <DynamicNeuralCore
+          state={coreState}
+          activeWorkflows={m.agent_runs ?? 0}
+          pendingApprovals={m.pending_approvals ?? 0}
+          verifiedReceipts={m.verified_operations ?? 0}
+        />
+      </section>
 
       <LoadState loading={loading} error={error} reload={reload} />
       {actionError ? (
@@ -107,9 +175,9 @@ export default function OverviewPage() {
                       ? 'DEMO DATA — SYNTHETIC RECORDS'
                       : 'MIXED WORKSPACE — SYNTHETIC DEMO & REAL RECORDS'}
                   </strong>
-                  <div className="muted">
-                    Showing {demoSummary.demo_leads} labeled synthetic demo leads and {demoSummary.real_leads} real CRM leads.
-                    Simulated demo runs never execute external actions.
+                  <div style={{ fontSize: 13 }}>
+                    Showing {demoSummary.demo_leads} labeled synthetic demo leads and {demoSummary.real_leads} real CRM leads
+                    inside your isolated tenant workspace.
                   </div>
                 </div>
                 <Link href="/settings" className="secondary">
@@ -149,17 +217,7 @@ export default function OverviewPage() {
             <div className="metric">
               <Users size={18} />
               <strong>{m.total_leads ?? 0}</strong>
-              <span>Total leads</span>
-            </div>
-            <div className="metric">
-              <Sparkles size={18} />
-              <strong>{m.new_leads ?? m.new_inquiries ?? 0}</strong>
-              <span>New inquiries</span>
-            </div>
-            <div className="metric">
-              <CheckCircle2 size={18} />
-              <strong>{m.qualified_leads ?? 0}</strong>
-              <span>Qualified leads</span>
+              <span>CRM leads ({m.new_leads ?? m.new_inquiries ?? 0} new)</span>
             </div>
             <div className="metric">
               <FileText size={18} />
@@ -167,25 +225,114 @@ export default function OverviewPage() {
               <span>Documents processed ({m.total_documents ?? 0} total)</span>
             </div>
             <div className="metric">
+              <WorkflowIcon size={18} />
+              <strong>{m.agent_runs ?? 0}</strong>
+              <span>Active & persisted workflows ({m.workflows_running ?? 0} running)</span>
+            </div>
+            <div className="metric">
               <ClipboardCheck size={18} />
               <strong>{m.pending_approvals ?? 0}</strong>
               <span>Pending approvals</span>
-            </div>
-            <div className="metric">
-              <WorkflowIcon size={18} />
-              <strong>{m.agent_runs ?? 0}</strong>
-              <span>Agent runs ({m.workflows_running ?? 0} running)</span>
-            </div>
-            <div className="metric">
-              <Activity size={18} />
-              <strong>{m.completed_workflows ?? 0}</strong>
-              <span>Completed runs ({m.failed_workflows ?? 0} failed)</span>
             </div>
             <div className="metric">
               <ShieldCheck size={18} />
               <strong>{m.verified_operations ?? 0}</strong>
               <span>Verified execution receipts</span>
             </div>
+            <div className="metric">
+              <Sparkles size={18} />
+              <strong>{m.qualified_leads ?? 0}</strong>
+              <span>Qualified leads</span>
+            </div>
+            <div className="metric">
+              <Activity size={18} />
+              <strong>{m.completed_workflows ?? 0}</strong>
+              <span>Completed workflows ({m.failed_workflows ?? 0} failed)</span>
+            </div>
+            <div className="metric">
+              <Cpu size={18} />
+              <strong style={{ fontSize: 18 }}>{provider?.name || 'unconfigured'}</strong>
+              <span>Model connectivity ({provider?.status || 'unverified'})</span>
+            </div>
+          </section>
+
+          {/* Natural Language Analytics Bar */}
+          <section className="panel panel-sage stack">
+            <div className="section-head">
+              <div>
+                <h2>Natural Language Analytics</h2>
+                <small className="muted">
+                  Ask parameterized questions mapped strictly to tenant-scoped database queries (no raw generated SQL).
+                </small>
+              </div>
+              <span className="tag ai">Parameterized Analytics</span>
+            </div>
+            <form onSubmit={runAnalyticsQuery} className="actions">
+              <input
+                value={nlQuestion}
+                onChange={(e) => setNlQuestion(e.target.value)}
+                placeholder="Ask e.g. How many approvals are pending? / Find leads above 50 lakh"
+                style={{ flex: 1, minWidth: 240 }}
+              />
+              <button type="submit" className="primary" disabled={nlLoading}>
+                <Search size={14} />
+                {nlLoading ? 'Querying…' : 'Run analytics'}
+              </button>
+            </form>
+            <div className="actions">
+              {[
+                'How many approvals are pending?',
+                'Find leads with a budget above 50 lakh',
+                'How many workflows completed?',
+                'Which documents failed processing?',
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className="tag"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => setNlQuestion(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            {nlResult ? (
+              <div className="panel stack" style={{ padding: 14 }}>
+                <div className="section-head">
+                  <strong>{nlResult.answer}</strong>
+                  <span className="tag mono">Source: {nlResult.data_source}</span>
+                </div>
+                {nlResult.series.length > 0 ? (
+                  <div className="stack" style={{ gap: 8 }}>
+                    {nlResult.series.slice(0, 6).map((item, idx) => (
+                      <div key={`${item.label}-${idx}`} className="bar-row">
+                        <div className="bar-head">
+                          <span>{item.label}</span>
+                          <strong className="mono">{item.value.toLocaleString()}</strong>
+                        </div>
+                        <div className="bar-track">
+                          <div
+                            className="bar-fill"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(
+                                  6,
+                                  Math.round(
+                                    (item.value / Math.max(1, ...nlResult.series.map((s) => s.value))) * 100
+                                  )
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </section>
 
           <div className="grid-two">

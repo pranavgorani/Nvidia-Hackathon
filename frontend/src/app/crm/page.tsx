@@ -649,6 +649,39 @@ export default function CRMPage() {
             </div>
           </div>
 
+          <div className="panel panel-sage stack" style={{ padding: 14 }}>
+            <div className="section-head">
+              <strong>Predictive Lead Intelligence (Heuristic)</strong>
+              <span className="tag ai">
+                Completeness{' '}
+                {Math.round(
+                  ([
+                    selectedLead.lead.email,
+                    selectedLead.lead.phone,
+                    selectedLead.lead.preferred_location,
+                    selectedLead.lead.budget_range,
+                    selectedLead.lead.property_type,
+                  ].filter(Boolean).length /
+                    5) *
+                    100
+                )}
+                %
+              </span>
+            </div>
+            <small className="muted">
+              Heuristic check only (not a calibrated probability):{' '}
+              {[
+                !selectedLead.lead.email && 'missing email',
+                !selectedLead.lead.phone && 'missing phone',
+                !selectedLead.lead.budget_range && 'missing budget band',
+                !selectedLead.lead.preferred_location && 'missing city',
+              ]
+                .filter(Boolean)
+                .join(', ') || 'all key intake fields populated'}.
+              Priority is {human(selectedLead.lead.priority)}.
+            </small>
+          </div>
+
           <div className="grid-two">
             <div className="stack">
               <h3>Notes</h3>

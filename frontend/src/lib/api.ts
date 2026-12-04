@@ -1,14 +1,19 @@
 import type {
+  AnalyticsQueryResult,
   Approval,
   AuditEvent,
   Contact,
+  CopilotResponse,
   Dashboard,
   DemoStatus,
+  DigitalTwinPreview,
   DocumentRow,
   Extraction,
   Fields,
+  KnowledgeGraph,
   Lead,
   LeadView,
+  ModelCatalogResponse,
   PagedResponse,
   Profile,
   PropertyItem,
@@ -16,6 +21,7 @@ import type {
   ReadinessStatus,
   Receipt,
   ReceiptVerification,
+  SecurityTelemetry,
   Skill,
   TaskItem,
   Workflow,
@@ -536,5 +542,37 @@ export const api = {
         () => sandboxApi.demo.seed(count)
       ),
     reset: () => withSandbox(() => request('/api/demo/reset', { method: 'POST' }), sandboxApi.demo.reset),
+  },
+  intelligence: {
+    getGraph: (limit = 24) =>
+      withSandbox(
+        () => request<KnowledgeGraph>('/api/intelligence/graph?limit=' + limit),
+        () => sandboxApi.intelligence.getGraph(limit)
+      ),
+    queryAnalytics: (question: string) =>
+      withSandbox(
+        () => request<AnalyticsQueryResult>('/api/intelligence/analytics/query', { method: 'POST', body: JSON.stringify({ question }) }),
+        () => sandboxApi.intelligence.queryAnalytics(question)
+      ),
+    previewDigitalTwin: (params: { approval_id?: string; workflow_id?: string; proposed_payload?: Fields }) =>
+      withSandbox(
+        () => request<DigitalTwinPreview>('/api/intelligence/digital-twin/preview', { method: 'POST', body: JSON.stringify(params) }),
+        () => sandboxApi.intelligence.previewDigitalTwin(params)
+      ),
+    getSecurityEvents: () =>
+      withSandbox(() => request<SecurityTelemetry>('/api/intelligence/security-events'), sandboxApi.intelligence.getSecurityEvents),
+    getModels: () =>
+      withSandbox(() => request<ModelCatalogResponse>('/api/intelligence/models'), sandboxApi.intelligence.getModels),
+    askCopilot: (params: {
+      prompt: string;
+      current_route: string;
+      document_id?: string;
+      lead_id?: string;
+      workflow_id?: string;
+    }) =>
+      withSandbox(
+        () => request<CopilotResponse>('/api/intelligence/copilot', { method: 'POST', body: JSON.stringify(params) }),
+        () => sandboxApi.intelligence.askCopilot(params)
+      ),
   },
 };

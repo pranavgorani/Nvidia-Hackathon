@@ -17,10 +17,22 @@ import { api, signOutToGuest } from '@/lib/api';
 import { localTime, message, type DemoStatus, type Provider } from '@/lib/types';
 import { LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
 import { useProfile, useSession } from '@/components/ConsoleShell';
+import { usePreferences, type Quality3D, type ThemePreference } from '@/lib/preferences';
 
 export default function SettingsPage() {
   const profile = useProfile();
   const { mode, readiness, sandboxReason, retryLiveBackend, resetToFreshGuest } = useSession();
+  const {
+    theme,
+    resolvedTheme,
+    setTheme,
+    quality3d,
+    setQuality3d,
+    enable3d,
+    setEnable3d,
+    pauseAnimations,
+    setPauseAnimations,
+  } = usePreferences();
 
   const [provider, setProvider] = useState<Provider | null>(null);
   const [demoStatus, setDemoStatus] = useState<DemoStatus | null>(null);
@@ -255,6 +267,72 @@ export default function SettingsPage() {
           </button>
         </section>
       </div>
+
+      <section className="panel panel-sage stack">
+        <div className="section-head">
+          <div>
+            <h2>Appearance & 3D Neural Engine</h2>
+            <p className="muted">
+              NVIDIA Arctic Intelligence light theme is the default. Theme, 3D rendering quality, and motion controls
+              persist locally across refreshes.
+            </p>
+          </div>
+          <Tag value={`Active: ${resolvedTheme}`} />
+        </div>
+
+        <div className="grid-two">
+          <div className="stack" style={{ gap: 10 }}>
+            <strong>Theme Mode</strong>
+            <div className="actions">
+              {(
+                [
+                  ['light', 'Light (Default)'],
+                  ['dark', 'Dark (Optional)'],
+                  ['system', 'System'],
+                ] as [ThemePreference, string][]
+              ).map(([opt, label]) => (
+                <button
+                  key={opt}
+                  type="button"
+                  className={theme === opt ? 'primary' : 'secondary'}
+                  onClick={() => setTheme(opt)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="stack" style={{ gap: 10 }}>
+            <strong>3D Visualization Quality</strong>
+            <div className="actions">
+              {(['low', 'balanced', 'ultra'] as Quality3D[]).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className={quality3d === q ? 'primary' : 'secondary'}
+                  onClick={() => setQuality3d(q)}
+                >
+                  <span className="caps">{q}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="actions">
+          <button type="button" className={enable3d ? 'primary' : 'secondary'} onClick={() => setEnable3d(!enable3d)}>
+            3D WebGL Scenes: {enable3d ? 'Enabled' : 'Disabled (SVG fallback)'}
+          </button>
+          <button
+            type="button"
+            className={pauseAnimations ? 'primary' : 'secondary'}
+            onClick={() => setPauseAnimations(!pauseAnimations)}
+          >
+            Reduced Motion / Pause Animation: {pauseAnimations ? 'Paused' : 'Active'}
+          </button>
+        </div>
+      </section>
 
       <section id="account" className="panel stack">
         <div className="section-head">
