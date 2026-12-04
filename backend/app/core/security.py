@@ -2,18 +2,44 @@ import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from jose import jwt, JWTError
-from passlib.context import CryptContext
+
+import bcrypt
+from fastapi import HTTPException
+from jose import JWTError, jwt
+
 from app.core.config import settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 ALGORITHM = "HS256"
 
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    if not plain_password or not hashed_password:
+        return False
+    password_bytes = plain_password.encode("utf-8")
+    if len(password_bytes) > 72:
+        return False
+    try:
+        return bcrypt.checkpw(password_bytes, hashed_password.encode("utf-8"))
+    except ValueError:
+        return False
+
 
 def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
+    password_bytes = password.encode("utf-8")
+    if len(password_bytes) > 72:
+        raise ValueError("Password exceeds the 72-byte limit.")
+    salt = bcrypt.gensalt(rounds=12)
+    return bcrypt.hashpw(password_bytes, salt).decode("utf-8")
+
+
+def _require_signing_key() -> str:
+    if settings.is_production_runtime and not settings.has_valid_secret_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication service is not configured for production (APP_SECRET_KEY missing).",
+        )
+    return settings.APP_SECRET_KEY
+
 
 def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
@@ -22,15 +48,17 @@ def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta]
     else:
         expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, settings.APP_SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+    return jwt.encode(to_encode, _require_signing_key(), algorithm=ALGORITHM)
+
 
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
     try:
-        payload = jwt.decode(token, settings.APP_SECRET_KEY, algorithms=[ALGORITHM])
+        key = _require_signing_key()
+        payload = jwt.decode(token, key, algorithms=[ALGORITHM])
         return payload
-    except JWTError:
+    except (JWTError, HTTPException):
         return None
+
 
 def compute_payload_hash(payload: Any) -> str:
     """
@@ -39,4 +67,3 @@ def compute_payload_hash(payload: Any) -> str:
     """
     canonical_json = json.dumps(payload, sort_keys=True, default=str)
     return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
-

@@ -20,7 +20,10 @@ FORMATS = {
 
 class StorageService:
     def __init__(self, upload_dir: str = settings.STORAGE_PATH):
-        self.upload_dir = upload_dir
+        if settings.is_serverless_runtime and upload_dir == "./storage/uploads":
+            self.upload_dir = "/tmp/docuflow_uploads"
+        else:
+            self.upload_dir = upload_dir
 
     async def save_upload(self, file: UploadFile, org_id: str) -> dict:
         filename = Path((file.filename or "").replace("\\", "/")).name

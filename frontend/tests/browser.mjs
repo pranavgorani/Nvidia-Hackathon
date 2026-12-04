@@ -43,11 +43,13 @@ async function request(path, method = 'GET', body) {
 
 async function register() {
   await visit('/');
+  await page.getByText('Backend ready', { exact: false }).waitFor();
   await button('Create account').click();
   await page.getByLabel('Full name', { exact: true }).fill('Ava Quinn');
   await page.getByLabel('Organization', { exact: true }).fill('Juniper Property Group');
   await page.getByLabel('Email', { exact: true }).fill(registration.email);
   await page.getByLabel('Password', { exact: true }).fill(registration.password);
+  await page.getByLabel('Confirm password', { exact: true }).fill(registration.password);
   await page.locator('form').getByRole('button', { name: 'Create account' }).click();
   await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
 }
@@ -157,12 +159,12 @@ try {
   assert(reset.ok(), 'Demo reset returned ' + reset.status());
   assert.deepEqual((await request('/api/crm/leads')).map(row => row.id), [leadId]);
 
-  // Verify Sign out -> Skip sign-in (Demo) one-click entry
+  // Verify Sign out -> Launch Judge Demo one-click isolated entry
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-  await button('Skip sign-in (Demo)').waitFor();
+  await button('Launch Judge Demo').waitFor();
   await snap('auth-signin');
   const demoSession = page.waitForResponse(apiPath('/api/demo/session', 'POST'));
-  await button('Skip sign-in (Demo)').click();
+  await button('Launch Judge Demo').click();
   assert((await demoSession).ok(), 'Demo session returned error');
   await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
   await page.getByText('DEMO DATA — SYNTHETIC RECORDS', { exact: false }).waitFor();

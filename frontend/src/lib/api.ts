@@ -11,6 +11,7 @@ import type {
   PagedResponse,
   Profile,
   Provider,
+  ReadinessStatus,
   Receipt,
   ReceiptVerification,
   Skill,
@@ -20,6 +21,7 @@ import type {
 
 const TOKEN = 'docuflow_token';
 const ORG = 'docuflow_org_id';
+const REQUEST_TIMEOUT_MS = 25_000;
 
 export function getAuthToken() {
   return typeof window === 'undefined' ? null : sessionStorage.getItem(TOKEN);
@@ -57,28 +59,53 @@ function apiUrl(endpoint: string): string {
 
 async function request<T>(endpoint: string, options: RequestInit = {}, authenticated = true): Promise<T> {
   const headers = buildHeaders(authenticated, options.headers, options.body);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
   let res: Response;
   try {
-    res = await fetch(apiUrl(endpoint), { ...options, headers, cache: 'no-store' });
+    res = await fetch(apiUrl(endpoint), {
+      ...options,
+      headers,
+      cache: 'no-store',
+      signal: options.signal ?? controller.signal,
+    });
   } catch {
-    throw new Error('Unable to connect to the backend service. Check connectivity and try again.');
+    throw new Error("We couldn't connect to the DocuFlow service. Please try again.");
+  } finally {
+    clearTimeout(timer);
   }
-  const data = await res.json().catch(() => null);
+
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+  const reqId = (data && typeof data.request_id === 'string' && data.request_id) || res.headers.get('X-Request-ID');
+  const refSuffix = reqId ? ` (Ref: ${reqId.slice(0, 8)})` : '';
+
   if (!res.ok) {
     if (res.status === 401 && authenticated) {
       signOut();
       throw new Error('Your session has expired. Please sign in again.');
     }
+    if (res.status >= 500 || data === null) {
+      const detail = typeof data?.detail === 'string' ? data.detail : '';
+      if (res.status === 503 && detail) {
+        throw new Error(`${detail}${refSuffix}`);
+      }
+      throw new Error(`We couldn't connect to the DocuFlow service. Please try again.${refSuffix}`);
+    }
     const detail = data?.detail;
-    throw new Error(
+    const formatted =
       typeof detail === 'string'
         ? detail
         : Array.isArray(detail)
         ? detail.map((x: { msg?: string }) => x.msg || '').filter(Boolean).join('. ')
-        : `API request failed (${res.status}).`
-    );
+        : `API request failed (${res.status}).`;
+    throw new Error(`${formatted}${refSuffix}`);
   }
-  if (data === null) throw new Error('The API returned an unreadable response.');
+
+  if (data === null) {
+    throw new Error(`We couldn't connect to the DocuFlow service. Please try again.${refSuffix}`);
+  }
   return data;
 }
 
@@ -106,6 +133,23 @@ async function authenticate(path: string, body: Fields) {
 }
 
 export const api = {
+  health: {
+    checkReady: async (): Promise<ReadinessStatus> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch(apiUrl('/api/ready'), { cache: 'no-store', signal: controller.signal });
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+        if (data && typeof data.ready === 'boolean') return data as ReadinessStatus;
+        throw new Error("We couldn't connect to the DocuFlow service. Please try again.");
+      } catch {
+        throw new Error("We couldn't connect to the DocuFlow service. Please try again.");
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  },
   auth: {
     login: (email: string, password: string) => authenticate('login', { email, password }),
     register: (email: string, full_name: string, password: string, organization_name: string) =>

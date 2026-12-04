@@ -1,14 +1,27 @@
 import secrets
-from fastapi import APIRouter, Depends, HTTPException
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import CurrentMemberContext, get_current_member, require_role
+from app.core.rate_limit import client_ip, demo_rate_limiter
 from app.core.security import create_access_token, get_password_hash
-from app.db.models import ApprovalRequest, AuditEvent, Document, Lead, Organization, OrganizationMember, User, WorkflowExecution
+from app.db.models import (
+    ApprovalRequest,
+    AuditEvent,
+    Document,
+    Lead,
+    Organization,
+    OrganizationMember,
+    User,
+    WorkflowExecution,
+)
 from app.services.demo_seed import reset_demo_dataset, seed_demo_dataset
 
 router = APIRouter(prefix="/api/demo", tags=["Demo Dataset"])
@@ -19,73 +32,106 @@ class DemoSeedRequest(BaseModel):
     count: int = Field(default=settings.DEMO_SAMPLE_COUNT, ge=1, le=100)
 
 
+async def _cleanup_expired_guest_demos(db: AsyncSession, limit: int = 10) -> None:
+    now = datetime.now(timezone.utc)
+    expired_orgs = (
+        await db.scalars(
+            select(Organization)
+            .where(
+                Organization.is_demo_guest.is_(True),
+                Organization.demo_expires_at.is_not(None),
+                Organization.demo_expires_at < now,
+            )
+            .limit(limit)
+        )
+    ).all()
+    if not expired_orgs:
+        return
+    expired_ids = [org.id for org in expired_orgs]
+    guest_user_ids = (
+        await db.scalars(
+            select(OrganizationMember.user_id).where(OrganizationMember.organization_id.in_(expired_ids))
+        )
+    ).all()
+    await db.execute(delete(Organization).where(Organization.id.in_(expired_ids)))
+    if guest_user_ids:
+        await db.execute(
+            delete(User).where(User.id.in_(guest_user_ids), User.email.like("judge.%@demo.example.com"))
+        )
+    await db.flush()
+
+
 @router.post("/session")
-async def create_demo_session(db: AsyncSession = Depends(get_db)):
+async def create_demo_session(request: Request, db: AsyncSession = Depends(get_db)):
     """
-    Issues a session token scoped exclusively to the isolated 'DocuFlow Judge Demo'
-    organization with synthetic data, allowing visitors to skip sign-in without
-    accessing any real customer tenant.
+    Issues a short-lived JWT scoped exclusively to a fresh, isolated synthetic
+    Judge Demo organization so visitors never share state or access real tenants.
     """
-    if settings.APP_ENV == "production" and not settings.ALLOW_DEMO_SEED:
+    if not settings.ALLOW_GUEST_DEMO:
         raise HTTPException(
             status_code=403,
-            detail="Guest demo access is disabled in production.",
+            detail="Public guest demo access is disabled.",
         )
 
-    demo_org = await db.scalar(select(Organization).where(Organization.slug == "docuflow-demo"))
-    if not demo_org:
-        demo_org = Organization(name="DocuFlow Judge Demo", slug="docuflow-demo")
-        db.add(demo_org)
-        await db.flush()
+    demo_rate_limiter.check(f"demo_session:{client_ip(request)}")
+    await _cleanup_expired_guest_demos(db)
 
-    demo_email = "judge.demo@example.com"
-    demo_user = await db.scalar(select(User).where(User.email == demo_email))
-    if not demo_user:
-        demo_user = User(
-            email=demo_email,
-            full_name="Judge Demo Operator",
-            hashed_password=get_password_hash(secrets.token_urlsafe(24)),
-            is_active=True,
-        )
-        db.add(demo_user)
-        await db.flush()
+    guest_tag = uuid.uuid4().hex[:8]
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=settings.GUEST_DEMO_TTL_HOURS)
 
-    membership = await db.scalar(
-        select(OrganizationMember).where(
-            OrganizationMember.user_id == demo_user.id,
-            OrganizationMember.organization_id == demo_org.id,
-        )
+    demo_org = Organization(
+        name=f"DocuFlow Judge Demo ({guest_tag.upper()})",
+        slug=f"judge-demo-{guest_tag}",
+        is_demo_guest=True,
+        demo_expires_at=expires_at,
     )
-    if not membership:
-        membership = OrganizationMember(
-            user_id=demo_user.id,
-            organization_id=demo_org.id,
-            role="owner",
-        )
-        db.add(membership)
-        await db.flush()
+    db.add(demo_org)
+    await db.flush()
 
-    existing_demo_leads = await db.scalar(
-        select(func.count(Lead.id)).where(Lead.organization_id == demo_org.id)
-    ) or 0
-    if existing_demo_leads == 0:
-        await seed_demo_dataset(
-            session=db,
-            organization_id=demo_org.id,
-            actor_id=demo_user.id,
-            count=settings.DEMO_SAMPLE_COUNT,
-        )
-    else:
-        await db.commit()
+    demo_user = User(
+        email=f"judge.{guest_tag}@demo.example.com",
+        full_name="Judge Demo Operator",
+        hashed_password=get_password_hash(secrets.token_urlsafe(24)),
+        is_active=True,
+    )
+    db.add(demo_user)
+    await db.flush()
 
-    token = create_access_token({"sub": demo_user.id, "email": demo_user.email})
+    membership = OrganizationMember(
+        user_id=demo_user.id,
+        organization_id=demo_org.id,
+        role="owner",
+    )
+    db.add(membership)
+    await db.flush()
+
+    await seed_demo_dataset(
+        session=db,
+        organization_id=demo_org.id,
+        actor_id=demo_user.id,
+        count=settings.GUEST_DEMO_INITIAL_LEADS,
+    )
+
+    token = create_access_token(
+        {"sub": demo_user.id, "email": demo_user.email, "demo_guest": True},
+        expires_delta=timedelta(hours=settings.GUEST_DEMO_TTL_HOURS),
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
         "user": {"id": demo_user.id, "email": demo_user.email, "full_name": demo_user.full_name},
-        "organizations": [{"id": demo_org.id, "name": demo_org.name, "role": membership.role}],
+        "organizations": [
+            {"id": demo_org.id, "name": demo_org.name, "role": "owner", "is_demo_guest": True}
+        ],
         "active_organization_id": demo_org.id,
+        "demo_expires_at": expires_at.isoformat(),
     }
+
+
+def _can_manage_org_demo(member: CurrentMemberContext) -> bool:
+    if member.organization.is_demo_guest:
+        return True
+    return (not settings.is_production_runtime) or settings.ALLOW_DEMO_SEED
 
 
 @router.get("/status")
@@ -94,33 +140,46 @@ async def demo_status(
     db: AsyncSession = Depends(get_db),
 ):
     org_id = member.organization_id
-    demo_leads = await db.scalar(
-        select(func.count(Lead.id)).where(Lead.organization_id == org_id, Lead.is_demo.is_(True))
-    ) or 0
-    real_leads = await db.scalar(
-        select(func.count(Lead.id)).where(Lead.organization_id == org_id, Lead.is_demo.is_(False))
-    ) or 0
-    demo_documents = await db.scalar(
-        select(func.count(Document.id)).where(Document.organization_id == org_id, Document.is_demo.is_(True))
-    ) or 0
-    demo_workflows = await db.scalar(
-        select(func.count(WorkflowExecution.id)).where(
-            WorkflowExecution.organization_id == org_id, WorkflowExecution.is_demo.is_(True)
+    demo_leads = (
+        await db.scalar(select(func.count(Lead.id)).where(Lead.organization_id == org_id, Lead.is_demo.is_(True)))
+        or 0
+    )
+    real_leads = (
+        await db.scalar(select(func.count(Lead.id)).where(Lead.organization_id == org_id, Lead.is_demo.is_(False)))
+        or 0
+    )
+    demo_documents = (
+        await db.scalar(
+            select(func.count(Document.id)).where(Document.organization_id == org_id, Document.is_demo.is_(True))
         )
-    ) or 0
-    demo_approvals = await db.scalar(
-        select(func.count(ApprovalRequest.id)).where(
-            ApprovalRequest.organization_id == org_id, ApprovalRequest.is_demo.is_(True)
+        or 0
+    )
+    demo_workflows = (
+        await db.scalar(
+            select(func.count(WorkflowExecution.id)).where(
+                WorkflowExecution.organization_id == org_id, WorkflowExecution.is_demo.is_(True)
+            )
         )
-    ) or 0
-    demo_audit = await db.scalar(
-        select(func.count(AuditEvent.id)).where(
-            AuditEvent.organization_id == org_id, AuditEvent.is_demo.is_(True)
+        or 0
+    )
+    demo_approvals = (
+        await db.scalar(
+            select(func.count(ApprovalRequest.id)).where(
+                ApprovalRequest.organization_id == org_id, ApprovalRequest.is_demo.is_(True)
+            )
         )
-    ) or 0
+        or 0
+    )
+    demo_audit = (
+        await db.scalar(
+            select(func.count(AuditEvent.id)).where(AuditEvent.organization_id == org_id, AuditEvent.is_demo.is_(True))
+        )
+        or 0
+    )
 
     return {
-        "allowed": settings.APP_ENV != "production" or settings.ALLOW_DEMO_SEED,
+        "allowed": _can_manage_org_demo(member),
+        "is_demo_guest_org": bool(member.organization.is_demo_guest),
         "demo_leads": demo_leads,
         "real_leads": real_leads,
         "demo_documents": demo_documents,
@@ -136,7 +195,7 @@ async def seed_demo(
     member: CurrentMemberContext = Depends(admin_member),
     db: AsyncSession = Depends(get_db),
 ):
-    if settings.APP_ENV == "production" and not settings.ALLOW_DEMO_SEED:
+    if not _can_manage_org_demo(member):
         raise HTTPException(
             status_code=403,
             detail="Demo seeding is disabled in production unless ALLOW_DEMO_SEED is explicitly enabled.",
@@ -154,7 +213,7 @@ async def reset_demo(
     member: CurrentMemberContext = Depends(admin_member),
     db: AsyncSession = Depends(get_db),
 ):
-    if settings.APP_ENV == "production" and not settings.ALLOW_DEMO_SEED:
+    if not _can_manage_org_demo(member):
         raise HTTPException(
             status_code=403,
             detail="Demo reset is disabled in production unless ALLOW_DEMO_SEED is explicitly enabled.",

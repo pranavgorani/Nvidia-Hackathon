@@ -2,7 +2,15 @@ export type Fields = Record<string, unknown>;
 
 export interface Profile {
   user: { full_name: string; email: string };
-  current_organization: { id: string; name: string; role: string };
+  current_organization: { id: string; name: string; role: string; is_demo_guest?: boolean };
+}
+
+export interface ReadinessStatus {
+  ready: boolean;
+  database: { ready: boolean; dialect?: string; tables_verified?: boolean; reason?: string };
+  ai_provider: { name: string; model: string | null; status: string };
+  guest_demo_enabled: boolean;
+  request_id?: string | null;
 }
 
 export interface Provider {
