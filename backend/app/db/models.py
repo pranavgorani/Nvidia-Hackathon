@@ -125,6 +125,7 @@ class Property(Base):
     property_type = Column(String(100), nullable=False)
     status = Column(String(50), default="active", index=True) # active, pending, sold
     description = Column(Text, nullable=True)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
     created_at = Column(UTCDateTime, default=utcnow)
 
 class Task(Base):
@@ -139,6 +140,7 @@ class Task(Base):
     status = Column(String(50), default="pending", index=True) # pending, completed, cancelled
     priority = Column(String(50), default="medium")
     assigned_to_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
     created_at = Column(UTCDateTime, default=utcnow)
     updated_at = Column(UTCDateTime, default=utcnow, onupdate=utcnow)
 

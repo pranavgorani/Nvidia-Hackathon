@@ -1,8 +1,50 @@
 export type Fields = Record<string, unknown>;
 
+export type SessionMode = 'initializing' | 'guest' | 'authenticated' | 'sandbox';
+
 export interface Profile {
   user: { full_name: string; email: string };
   current_organization: { id: string; name: string; role: string; is_demo_guest?: boolean };
+}
+
+export interface Contact {
+  id: string;
+  first_name: string;
+  last_name: string;
+  email?: string;
+  phone?: string;
+  company?: string;
+  is_demo?: boolean;
+  created_at: string;
+}
+
+export interface PropertyItem {
+  id: string;
+  title: string;
+  address: string;
+  city: string;
+  state: string;
+  price: number;
+  bedrooms: number;
+  bathrooms: number;
+  square_feet: number;
+  property_type: string;
+  status: string;
+  description?: string;
+  is_demo?: boolean;
+  created_at: string;
+}
+
+export interface TaskItem {
+  id: string;
+  lead_id?: string | null;
+  title: string;
+  description?: string;
+  due_date?: string;
+  status: string;
+  priority: string;
+  is_demo?: boolean;
+  created_at: string;
 }
 
 export interface ReadinessStatus {
@@ -116,6 +158,7 @@ export interface Approval {
   proposed_payload_json: Fields;
   status: string;
   risk_category: string;
+  target_resource_id?: string;
   expires_at: string;
   payload_hash: string;
   requesting_user_id?: string;
@@ -183,12 +226,15 @@ export interface PagedResponse<T> {
 
 export interface DemoStatus {
   allowed: boolean;
+  is_demo_guest_org?: boolean;
   demo_leads: number;
   real_leads: number;
   demo_documents: number;
   demo_workflows: number;
   demo_approvals: number;
   demo_audit_events: number;
+  demo_properties?: number;
+  demo_tasks?: number;
 }
 
 export type Extraction = { id: string; review_status: string; field_metadata_json?: Fields } & Fields;

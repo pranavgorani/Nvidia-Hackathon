@@ -25,6 +25,8 @@ async def test_demo_seed_100_records_idempotency_pagination_and_safe_reset(
     assert seed_res.status_code == 200, seed_res.text
     seed_body = seed_res.json()
     assert seed_body["totals"]["demo_leads"] == 100
+    assert seed_body["totals"]["demo_properties"] == 12
+    assert seed_body["totals"]["demo_tasks"] == 25
     assert seed_body["totals"]["demo_documents"] == 30
     assert seed_body["totals"]["demo_workflows"] == 20
     assert seed_body["totals"]["demo_approvals"] == 15
@@ -36,6 +38,8 @@ async def test_demo_seed_100_records_idempotency_pagination_and_safe_reset(
     assert seed_again.json()["created"] == {
         "leads": 0,
         "contacts": 0,
+        "properties": 0,
+        "tasks": 0,
         "documents": 0,
         "workflows": 0,
         "approvals": 0,

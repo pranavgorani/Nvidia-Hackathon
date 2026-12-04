@@ -1,19 +1,22 @@
 {
   "browser": "158.0.8127.107",
   "provider": "deterministic",
-  "approvedWorkflow": "1717652d-4817-404a-935b-ba7f53baeb81",
-  "rejectedWorkflow": "8dba693a-b352-47c4-94aa-db13a03b1aa6",
-  "leadId": "36065cfe-2a7f-439f-a80b-a16601dfac9b",
+  "guestOrgId": "a5f66a0e-739d-4d64-97d8-6f4ebd25d4d1",
+  "secondOrgId": "fa57b428-412f-402a-9a62-65ac7980dc16",
+  "approvedWorkflow": "22f18d7c-1a31-45e5-8f2f-ffb2f2ff0f2d",
+  "rejectedWorkflow": "af1a7195-f8ee-4901-87a9-e8c4ea46be42",
+  "leadId": "544ca874-2939-45e3-848b-1f3a72015818",
   "verification": {
     "verified": true,
-    "receipt_hash": "2727db02fd02207d4fb17530542f2c01a908d2d286e5553add7f3fd89cf9b890",
-    "expected_hash": "2727db02fd02207d4fb17530542f2c01a908d2d286e5553add7f3fd89cf9b890",
+    "receipt_hash": "acc2d78414f983df6cd7157993fc13060779fea9f53676f1fc545ac4b76393ae",
+    "expected_hash": "acc2d78414f983df6cd7157993fc13060779fea9f53676f1fc545ac4b76393ae",
     "hash_matches": true,
     "approval_verified": true,
     "database_verified": true,
     "audit_event_count": 3
   },
   "demoVerifiedLeads": 100,
+  "sandboxFallbackVerified": true,
   "pages": [
     {
       "path": "/",
@@ -21,7 +24,7 @@
       "title": "Overview",
       "scrollWidth": 360,
       "controls": 7,
-      "navigationAndIdleMs": 601
+      "navigationAndIdleMs": 659
     },
     {
       "path": "/workspace",
@@ -29,7 +32,7 @@
       "title": "Agent Workspace",
       "scrollWidth": 360,
       "controls": 8,
-      "navigationAndIdleMs": 665
+      "navigationAndIdleMs": 651
     },
     {
       "path": "/documents",
@@ -37,15 +40,15 @@
       "title": "Documents",
       "scrollWidth": 360,
       "controls": 19,
-      "navigationAndIdleMs": 661
+      "navigationAndIdleMs": 645
     },
     {
       "path": "/crm",
       "width": 360,
       "title": "CRM Leads",
       "scrollWidth": 360,
-      "controls": 12,
-      "navigationAndIdleMs": 603
+      "controls": 16,
+      "navigationAndIdleMs": 633
     },
     {
       "path": "/automations",
@@ -53,7 +56,7 @@
       "title": "Workflow History",
       "scrollWidth": 360,
       "controls": 9,
-      "navigationAndIdleMs": 599
+      "navigationAndIdleMs": 575
     },
     {
       "path": "/approvals",
@@ -61,279 +64,279 @@
       "title": "Approvals",
       "scrollWidth": 360,
       "controls": 5,
-      "navigationAndIdleMs": 595
-    },
-    {
-      "path": "/skills",
-      "width": 360,
-      "title": "Skills Registry",
-      "scrollWidth": 360,
-      "controls": 2,
-      "navigationAndIdleMs": 628
-    },
-    {
-      "path": "/audit",
-      "width": 360,
-      "title": "Audit Trail",
-      "scrollWidth": 360,
-      "controls": 8,
-      "navigationAndIdleMs": 607
-    },
-    {
-      "path": "/settings",
-      "width": 360,
-      "title": "Settings",
-      "scrollWidth": 360,
-      "controls": 4,
-      "navigationAndIdleMs": 653
-    },
-    {
-      "path": "/",
-      "width": 768,
-      "title": "Overview",
-      "scrollWidth": 768,
-      "controls": 7,
-      "navigationAndIdleMs": 644
-    },
-    {
-      "path": "/workspace",
-      "width": 768,
-      "title": "Agent Workspace",
-      "scrollWidth": 768,
-      "controls": 8,
-      "navigationAndIdleMs": 640
-    },
-    {
-      "path": "/documents",
-      "width": 768,
-      "title": "Documents",
-      "scrollWidth": 768,
-      "controls": 19,
-      "navigationAndIdleMs": 661
-    },
-    {
-      "path": "/crm",
-      "width": 768,
-      "title": "CRM Leads",
-      "scrollWidth": 768,
-      "controls": 12,
-      "navigationAndIdleMs": 603
-    },
-    {
-      "path": "/automations",
-      "width": 768,
-      "title": "Workflow History",
-      "scrollWidth": 768,
-      "controls": 9,
-      "navigationAndIdleMs": 593
-    },
-    {
-      "path": "/approvals",
-      "width": 768,
-      "title": "Approvals",
-      "scrollWidth": 768,
-      "controls": 5,
-      "navigationAndIdleMs": 590
-    },
-    {
-      "path": "/skills",
-      "width": 768,
-      "title": "Skills Registry",
-      "scrollWidth": 768,
-      "controls": 2,
-      "navigationAndIdleMs": 606
-    },
-    {
-      "path": "/audit",
-      "width": 768,
-      "title": "Audit Trail",
-      "scrollWidth": 768,
-      "controls": 8,
-      "navigationAndIdleMs": 594
-    },
-    {
-      "path": "/settings",
-      "width": 768,
-      "title": "Settings",
-      "scrollWidth": 768,
-      "controls": 4,
-      "navigationAndIdleMs": 638
-    },
-    {
-      "path": "/",
-      "width": 1024,
-      "title": "Overview",
-      "scrollWidth": 1024,
-      "controls": 7,
-      "navigationAndIdleMs": 628
-    },
-    {
-      "path": "/workspace",
-      "width": 1024,
-      "title": "Agent Workspace",
-      "scrollWidth": 1024,
-      "controls": 8,
-      "navigationAndIdleMs": 606
-    },
-    {
-      "path": "/documents",
-      "width": 1024,
-      "title": "Documents",
-      "scrollWidth": 1024,
-      "controls": 19,
-      "navigationAndIdleMs": 683
-    },
-    {
-      "path": "/crm",
-      "width": 1024,
-      "title": "CRM Leads",
-      "scrollWidth": 1024,
-      "controls": 12,
-      "navigationAndIdleMs": 591
-    },
-    {
-      "path": "/automations",
-      "width": 1024,
-      "title": "Workflow History",
-      "scrollWidth": 1024,
-      "controls": 9,
-      "navigationAndIdleMs": 591
-    },
-    {
-      "path": "/approvals",
-      "width": 1024,
-      "title": "Approvals",
-      "scrollWidth": 1024,
-      "controls": 5,
-      "navigationAndIdleMs": 576
-    },
-    {
-      "path": "/skills",
-      "width": 1024,
-      "title": "Skills Registry",
-      "scrollWidth": 1024,
-      "controls": 2,
-      "navigationAndIdleMs": 576
-    },
-    {
-      "path": "/audit",
-      "width": 1024,
-      "title": "Audit Trail",
-      "scrollWidth": 1024,
-      "controls": 8,
       "navigationAndIdleMs": 588
     },
     {
-      "path": "/settings",
-      "width": 1024,
-      "title": "Settings",
-      "scrollWidth": 1024,
-      "controls": 4,
-      "navigationAndIdleMs": 594
-    },
-    {
-      "path": "/",
-      "width": 1440,
-      "title": "Overview",
-      "scrollWidth": 1440,
-      "controls": 7,
-      "navigationAndIdleMs": 581
-    },
-    {
-      "path": "/workspace",
-      "width": 1440,
-      "title": "Agent Workspace",
-      "scrollWidth": 1440,
-      "controls": 8,
-      "navigationAndIdleMs": 626
-    },
-    {
-      "path": "/documents",
-      "width": 1440,
-      "title": "Documents",
-      "scrollWidth": 1440,
-      "controls": 19,
-      "navigationAndIdleMs": 603
-    },
-    {
-      "path": "/crm",
-      "width": 1440,
-      "title": "CRM Leads",
-      "scrollWidth": 1440,
-      "controls": 12,
-      "navigationAndIdleMs": 594
-    },
-    {
-      "path": "/automations",
-      "width": 1440,
-      "title": "Workflow History",
-      "scrollWidth": 1440,
-      "controls": 9,
-      "navigationAndIdleMs": 593
-    },
-    {
-      "path": "/approvals",
-      "width": 1440,
-      "title": "Approvals",
-      "scrollWidth": 1440,
-      "controls": 5,
-      "navigationAndIdleMs": 586
-    },
-    {
       "path": "/skills",
-      "width": 1440,
+      "width": 360,
       "title": "Skills Registry",
-      "scrollWidth": 1440,
+      "scrollWidth": 360,
       "controls": 2,
-      "navigationAndIdleMs": 592
+      "navigationAndIdleMs": 644
     },
     {
       "path": "/audit",
-      "width": 1440,
+      "width": 360,
       "title": "Audit Trail",
-      "scrollWidth": 1440,
+      "scrollWidth": 360,
       "controls": 8,
-      "navigationAndIdleMs": 582
+      "navigationAndIdleMs": 606
     },
     {
       "path": "/settings",
-      "width": 1440,
+      "width": 360,
       "title": "Settings",
-      "scrollWidth": 1440,
-      "controls": 4,
-      "navigationAndIdleMs": 594
+      "scrollWidth": 360,
+      "controls": 6,
+      "navigationAndIdleMs": 633
     },
     {
       "path": "/",
-      "width": 1920,
+      "width": 768,
       "title": "Overview",
-      "scrollWidth": 1920,
+      "scrollWidth": 768,
       "controls": 7,
-      "navigationAndIdleMs": 593
+      "navigationAndIdleMs": 587
     },
     {
       "path": "/workspace",
-      "width": 1920,
+      "width": 768,
       "title": "Agent Workspace",
-      "scrollWidth": 1920,
+      "scrollWidth": 768,
+      "controls": 8,
+      "navigationAndIdleMs": 686
+    },
+    {
+      "path": "/documents",
+      "width": 768,
+      "title": "Documents",
+      "scrollWidth": 768,
+      "controls": 19,
+      "navigationAndIdleMs": 643
+    },
+    {
+      "path": "/crm",
+      "width": 768,
+      "title": "CRM Leads",
+      "scrollWidth": 768,
+      "controls": 16,
+      "navigationAndIdleMs": 608
+    },
+    {
+      "path": "/automations",
+      "width": 768,
+      "title": "Workflow History",
+      "scrollWidth": 768,
+      "controls": 9,
+      "navigationAndIdleMs": 592
+    },
+    {
+      "path": "/approvals",
+      "width": 768,
+      "title": "Approvals",
+      "scrollWidth": 768,
+      "controls": 5,
+      "navigationAndIdleMs": 562
+    },
+    {
+      "path": "/skills",
+      "width": 768,
+      "title": "Skills Registry",
+      "scrollWidth": 768,
+      "controls": 2,
+      "navigationAndIdleMs": 587
+    },
+    {
+      "path": "/audit",
+      "width": 768,
+      "title": "Audit Trail",
+      "scrollWidth": 768,
+      "controls": 8,
+      "navigationAndIdleMs": 559
+    },
+    {
+      "path": "/settings",
+      "width": 768,
+      "title": "Settings",
+      "scrollWidth": 768,
+      "controls": 6,
+      "navigationAndIdleMs": 611
+    },
+    {
+      "path": "/",
+      "width": 1024,
+      "title": "Overview",
+      "scrollWidth": 1024,
+      "controls": 7,
+      "navigationAndIdleMs": 618
+    },
+    {
+      "path": "/workspace",
+      "width": 1024,
+      "title": "Agent Workspace",
+      "scrollWidth": 1024,
       "controls": 8,
       "navigationAndIdleMs": 608
     },
     {
       "path": "/documents",
+      "width": 1024,
+      "title": "Documents",
+      "scrollWidth": 1024,
+      "controls": 19,
+      "navigationAndIdleMs": 616
+    },
+    {
+      "path": "/crm",
+      "width": 1024,
+      "title": "CRM Leads",
+      "scrollWidth": 1024,
+      "controls": 16,
+      "navigationAndIdleMs": 595
+    },
+    {
+      "path": "/automations",
+      "width": 1024,
+      "title": "Workflow History",
+      "scrollWidth": 1024,
+      "controls": 9,
+      "navigationAndIdleMs": 590
+    },
+    {
+      "path": "/approvals",
+      "width": 1024,
+      "title": "Approvals",
+      "scrollWidth": 1024,
+      "controls": 5,
+      "navigationAndIdleMs": 589
+    },
+    {
+      "path": "/skills",
+      "width": 1024,
+      "title": "Skills Registry",
+      "scrollWidth": 1024,
+      "controls": 2,
+      "navigationAndIdleMs": 598
+    },
+    {
+      "path": "/audit",
+      "width": 1024,
+      "title": "Audit Trail",
+      "scrollWidth": 1024,
+      "controls": 8,
+      "navigationAndIdleMs": 605
+    },
+    {
+      "path": "/settings",
+      "width": 1024,
+      "title": "Settings",
+      "scrollWidth": 1024,
+      "controls": 6,
+      "navigationAndIdleMs": 624
+    },
+    {
+      "path": "/",
+      "width": 1440,
+      "title": "Overview",
+      "scrollWidth": 1440,
+      "controls": 7,
+      "navigationAndIdleMs": 598
+    },
+    {
+      "path": "/workspace",
+      "width": 1440,
+      "title": "Agent Workspace",
+      "scrollWidth": 1440,
+      "controls": 8,
+      "navigationAndIdleMs": 653
+    },
+    {
+      "path": "/documents",
+      "width": 1440,
+      "title": "Documents",
+      "scrollWidth": 1440,
+      "controls": 19,
+      "navigationAndIdleMs": 619
+    },
+    {
+      "path": "/crm",
+      "width": 1440,
+      "title": "CRM Leads",
+      "scrollWidth": 1440,
+      "controls": 16,
+      "navigationAndIdleMs": 585
+    },
+    {
+      "path": "/automations",
+      "width": 1440,
+      "title": "Workflow History",
+      "scrollWidth": 1440,
+      "controls": 9,
+      "navigationAndIdleMs": 584
+    },
+    {
+      "path": "/approvals",
+      "width": 1440,
+      "title": "Approvals",
+      "scrollWidth": 1440,
+      "controls": 5,
+      "navigationAndIdleMs": 581
+    },
+    {
+      "path": "/skills",
+      "width": 1440,
+      "title": "Skills Registry",
+      "scrollWidth": 1440,
+      "controls": 2,
+      "navigationAndIdleMs": 596
+    },
+    {
+      "path": "/audit",
+      "width": 1440,
+      "title": "Audit Trail",
+      "scrollWidth": 1440,
+      "controls": 8,
+      "navigationAndIdleMs": 603
+    },
+    {
+      "path": "/settings",
+      "width": 1440,
+      "title": "Settings",
+      "scrollWidth": 1440,
+      "controls": 6,
+      "navigationAndIdleMs": 627
+    },
+    {
+      "path": "/",
+      "width": 1920,
+      "title": "Overview",
+      "scrollWidth": 1920,
+      "controls": 7,
+      "navigationAndIdleMs": 597
+    },
+    {
+      "path": "/workspace",
+      "width": 1920,
+      "title": "Agent Workspace",
+      "scrollWidth": 1920,
+      "controls": 8,
+      "navigationAndIdleMs": 639
+    },
+    {
+      "path": "/documents",
       "width": 1920,
       "title": "Documents",
       "scrollWidth": 1920,
       "controls": 19,
-      "navigationAndIdleMs": 621
+      "navigationAndIdleMs": 656
     },
     {
       "path": "/crm",
       "width": 1920,
       "title": "CRM Leads",
       "scrollWidth": 1920,
-      "controls": 12,
-      "navigationAndIdleMs": 603
+      "controls": 16,
+      "navigationAndIdleMs": 611
     },
     {
       "path": "/automations",
@@ -341,7 +344,7 @@
       "title": "Workflow History",
       "scrollWidth": 1920,
       "controls": 9,
-      "navigationAndIdleMs": 638
+      "navigationAndIdleMs": 622
     },
     {
       "path": "/approvals",
@@ -349,7 +352,7 @@
       "title": "Approvals",
       "scrollWidth": 1920,
       "controls": 5,
-      "navigationAndIdleMs": 639
+      "navigationAndIdleMs": 626
     },
     {
       "path": "/skills",
@@ -357,7 +360,7 @@
       "title": "Skills Registry",
       "scrollWidth": 1920,
       "controls": 2,
-      "navigationAndIdleMs": 653
+      "navigationAndIdleMs": 604
     },
     {
       "path": "/audit",
@@ -365,15 +368,15 @@
       "title": "Audit Trail",
       "scrollWidth": 1920,
       "controls": 8,
-      "navigationAndIdleMs": 619
+      "navigationAndIdleMs": 587
     },
     {
       "path": "/settings",
       "width": 1920,
       "title": "Settings",
       "scrollWidth": 1920,
-      "controls": 4,
-      "navigationAndIdleMs": 609
+      "controls": 6,
+      "navigationAndIdleMs": 626
     }
   ],
   "responses": [],

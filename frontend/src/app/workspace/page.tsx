@@ -93,6 +93,11 @@ export default function AgentWorkspacePage() {
 
   useEffect(() => {
     loadInitial();
+    const onRefresh = () => {
+      void loadInitial();
+    };
+    window.addEventListener('docuflow-data-updated', onRefresh);
+    return () => window.removeEventListener('docuflow-data-updated', onRefresh);
   }, [loadInitial]);
 
   async function handleRun(e?: React.FormEvent) {

@@ -87,6 +87,11 @@ export default function DocumentsPage() {
 
   useEffect(() => {
     loadDocs();
+    const onRefresh = () => {
+      void loadDocs();
+    };
+    window.addEventListener('docuflow-data-updated', onRefresh);
+    return () => window.removeEventListener('docuflow-data-updated', onRefresh);
   }, [loadDocs]);
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {

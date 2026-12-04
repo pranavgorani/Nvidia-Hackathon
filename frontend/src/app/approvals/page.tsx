@@ -31,6 +31,11 @@ export default function ApprovalsPage() {
 
   useEffect(() => {
     loadApprovals();
+    const onRefresh = () => {
+      void loadApprovals();
+    };
+    window.addEventListener('docuflow-data-updated', onRefresh);
+    return () => window.removeEventListener('docuflow-data-updated', onRefresh);
   }, [loadApprovals]);
 
   async function handleDecide(id: string, decision: 'approve' | 'reject') {
