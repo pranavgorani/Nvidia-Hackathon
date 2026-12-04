@@ -1,4 +1,4 @@
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +12,7 @@ from app.services.approval import approval_service
 router = APIRouter(prefix="/api/approvals", tags=["Approvals"])
 
 class ApprovalDecisionSchema(BaseModel):
-    decision: str # "approve" or "reject"
+    decision: Literal["approve", "reject"]
     notes: Optional[str] = None
 
 @router.get("")
@@ -55,10 +55,13 @@ async def decide_approval(
             decision=req.decision,
             approver_id=member.user_id,
             approver_role=member.role,
+            organization_id=member.organization_id,
             notes=req.notes,
             session=db
         )
         return result
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
     except ValueError as ve:

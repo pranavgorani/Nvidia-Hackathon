@@ -1,231 +1,126 @@
-import asyncio
 import json
-import logging
-from typing import Any, Dict, List, Optional
+from typing import Optional
+
+import httpx
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
+from jsonschema import validate
 from pydantic import BaseModel
+
 from app.core.config import settings
-from app.providers.base import BaseAIProvider, AgentTurnResult, ToolCallProposal
+from app.providers.base import AgentTurnResult, BaseAIProvider, ProviderUnavailableError, ToolCallProposal, reported_model
 
-logger = logging.getLogger(__name__)
 
-class GeminiProviderError(RuntimeError):
-    """Base error for Gemini API failures."""
+class GeminiProviderError(ProviderUnavailableError):
     pass
+
 
 class GeminiQuotaExhaustedError(GeminiProviderError):
-    """Raised when the Gemini API returns a 429 RESOURCE_EXHAUSTED error."""
     pass
+
 
 class GeminiAuthenticationError(GeminiProviderError):
-    """Raised when the Gemini API credentials are invalid or unauthorized."""
     pass
 
-def map_gemini_api_error(e: APIError) -> Exception:
-    msg = getattr(e, "message", str(e))
-    code = getattr(e, "code", None)
-    if code == 429 or "RESOURCE_EXHAUSTED" in msg or "quota" in msg.lower():
-        return GeminiQuotaExhaustedError(f"Gemini API rate limit or quota exceeded: {msg}")
-    elif code in [401, 403] or "API_KEY_INVALID" in msg:
-        return GeminiAuthenticationError(f"Gemini API authentication failed: {msg}")
-    return GeminiProviderError(f"Google Gemini API error: {msg}")
+
+def map_gemini_api_error(exc: APIError) -> GeminiProviderError:
+    if exc.code == 429:
+        return GeminiQuotaExhaustedError("Gemini reported a rate or quota limit (HTTP 429).")
+    if exc.code in (401, 403):
+        return GeminiAuthenticationError(f"Gemini rejected the configured credentials (HTTP {exc.code}).")
+    return GeminiProviderError(f"Gemini rejected the inference request (HTTP {exc.code}).")
+
 
 class GoogleGeminiProvider(BaseAIProvider):
-    """
-    Official Google Gemini API implementation using the google-genai SDK.
-    Follows zero-trust tool execution: model generates tool proposals;
-    the backend authorizes and executes tools.
-    """
+    provider_name = "google_gemini"
 
-    def __init__(
-        self,
-        api_key: Optional[str] = None,
-        model_name: Optional[str] = None,
-        timeout_seconds: Optional[int] = None
-    ):
-        if api_key is None:
-            self.api_key = settings.GEMINI_API_KEY
-        else:
-            self.api_key = api_key
-
+    def __init__(self, api_key: Optional[str] = None, model_name: Optional[str] = None, timeout_seconds=None):
+        self.api_key = settings.GEMINI_API_KEY if api_key is None else api_key
         if not self.api_key:
-            raise ValueError(
-                "GEMINI_API_KEY is missing. Configure GEMINI_API_KEY in your environment or .env."
-            )
+            raise ValueError("GEMINI_API_KEY is missing. Configure it on the server.")
+        self.model_name = model_name or settings.GEMINI_MODEL
+        self.client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(
+            timeout=1000 * (timeout_seconds or settings.TOOL_EXECUTION_TIMEOUT_SECONDS),
+            retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=1.0),
+        ))
 
-        self.model_name = model_name or settings.GEMINI_MODEL or "gemini-2.5-flash"
-        self.timeout_seconds = timeout_seconds or settings.TOOL_EXECUTION_TIMEOUT_SECONDS
-        self.client = genai.Client(api_key=self.api_key)
-
-    async def generate_response(
-        self,
-        prompt: str,
-        system_instruction: Optional[str] = None,
-        temperature: float = 0.2
-    ) -> str:
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            system_instruction=system_instruction
-        )
+    async def _generate(self, contents, **options):
         try:
-            # Run in thread pool to avoid blocking asyncio event loop
-            response = await asyncio.to_thread(
-                self.client.models.generate_content,
-                model=self.model_name,
-                contents=prompt,
-                config=config
+            response = await self.client.aio.models.generate_content(
+                model=self.model_name, contents=contents, config=types.GenerateContentConfig(**options),
             )
-            return response.text or ""
-        except APIError as e:
-            logger.error(f"Gemini API error during generate_response: {e.message}")
-            raise map_gemini_api_error(e) from e
-        except Exception as e:
-            logger.error(f"Unexpected error calling Gemini API: {str(e)}")
-            raise
+            reported_model.set(response.model_version)
+            return response
+        except APIError as exc:
+            raise map_gemini_api_error(exc) from exc
+        except (httpx.RequestError, TimeoutError) as exc:
+            raise GeminiProviderError("Could not reach Google Gemini within its request deadline.") from exc
 
-    async def generate_structured_response(
-        self,
-        prompt: str,
-        response_schema: Any,
-        system_instruction: Optional[str] = None,
-        temperature: float = 0.1
-    ) -> Any:
-        """
-        Generates structured JSON output conforming to the provided Pydantic model or JSON schema.
-        """
-        # Determine schema representation
-        if isinstance(response_schema, type) and issubclass(response_schema, BaseModel):
-            schema_arg = response_schema.model_json_schema()
-        else:
-            schema_arg = response_schema
+    async def generate_response(self, prompt, system_instruction=None, temperature=0.2):
+        response = await self._generate(prompt, system_instruction=system_instruction, temperature=temperature)
+        if not response.text:
+            raise GeminiProviderError("Gemini returned no answer text.")
+        return response.text
 
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            response_json_schema=schema_arg
+    async def generate_structured_response(self, prompt, response_schema, system_instruction=None, temperature=0.1):
+        typed = isinstance(response_schema, type) and issubclass(response_schema, BaseModel)
+        schema = response_schema.model_json_schema() if typed else response_schema
+        response = await self._generate(
+            prompt, system_instruction=system_instruction, temperature=temperature,
+            response_mime_type="application/json", response_json_schema=schema,
         )
+        if not response.text:
+            raise GeminiProviderError("Gemini returned no structured output.")
+        if typed:
+            return response_schema.model_validate_json(response.text)
+        result = json.loads(response.text)
+        validate(result, schema)
+        return result
 
-        try:
-            response = await asyncio.to_thread(
-                self.client.models.generate_content,
-                model=self.model_name,
-                contents=prompt,
-                config=config
-            )
-            raw_text = response.text or "{}"
-            parsed = json.loads(raw_text)
-
-            # If a Pydantic model was provided, validate and return instance
-            if isinstance(response_schema, type) and issubclass(response_schema, BaseModel):
-                return response_schema.model_validate(parsed)
-            return parsed
-        except APIError as e:
-            logger.error(f"Gemini API error during structured response: {e.message}")
-            raise map_gemini_api_error(e) from e
-        except json.JSONDecodeError as e:
-            logger.error(f"Malformed JSON returned from Gemini: {e}")
-            raise ValueError(f"Failed to parse structured JSON response: {e}") from e
-
-    async def execute_agent_turn(
-        self,
-        contents: Any,
-        tools: List[Any],
-        system_instruction: Optional[str] = None
-    ) -> AgentTurnResult:
-        """
-        Executes a turn with function calling tool definitions.
-        Automatic function calling is explicitly disabled so model proposals
-        must be intercepted, validated, authorized, and executed by backend services.
-        """
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=0.1,
-            tools=tools if tools else None,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                disable=True
-            ) if tools else None
+    async def execute_agent_turn(self, contents, tools, system_instruction=None):
+        declarations = [
+            types.FunctionDeclaration(name=tool["name"], description=tool["description"],
+                                      parameters_json_schema=tool["parameters"])
+            for tool in tools
+        ]
+        messages = [
+            types.Content(role="model" if item["role"] == "assistant" else "user",
+                          parts=[types.Part.from_text(text=item["content"])])
+            if isinstance(item, dict) else item for item in contents
+        ]
+        response = await self._generate(
+            messages, system_instruction=system_instruction, temperature=0.1,
+            tools=[types.Tool(function_declarations=declarations)] if declarations else None,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
+        calls = [ToolCallProposal(tool_name=call.name, arguments=dict(call.args or {}), call_id=call.id)
+                 for call in response.function_calls or []]
+        usage = response.usage_metadata
+        return AgentTurnResult(
+            text_response=response.text, tool_calls=calls, finish_reason="tool_call" if calls else "stop",
+            prompt_tokens=usage.prompt_token_count if usage else None,
+            candidates_tokens=usage.candidates_token_count if usage else None,
+            total_tokens=usage.total_token_count if usage else None, model_name=response.model_version or self.model_name,
         )
 
+    async def stream_response(self, prompt, system_instruction=None):
         try:
-            response = await asyncio.to_thread(
-                self.client.models.generate_content,
-                model=self.model_name,
-                contents=contents,
-                config=config
+            stream = await self.client.aio.models.generate_content_stream(
+                model=self.model_name, contents=prompt, config=types.GenerateContentConfig(system_instruction=system_instruction),
             )
+            async for chunk in stream:
+                if chunk.text:
+                    yield chunk.text
+        except APIError as exc:
+            raise map_gemini_api_error(exc) from exc
 
-            # Extract token usage safely
-            prompt_tokens = None
-            candidates_tokens = None
-            total_tokens = None
-            if hasattr(response, "usage_metadata") and response.usage_metadata:
-                prompt_tokens = getattr(response.usage_metadata, "prompt_token_count", None)
-                candidates_tokens = getattr(response.usage_metadata, "candidates_token_count", None)
-                total_tokens = getattr(response.usage_metadata, "total_token_count", None)
-
-            # Extract tool calls (proposals)
-            proposals: List[ToolCallProposal] = []
-            if hasattr(response, "function_calls") and response.function_calls:
-                for idx, fc in enumerate(response.function_calls):
-                    args_dict = dict(fc.args) if hasattr(fc, "args") and fc.args else {}
-                    proposals.append(
-                        ToolCallProposal(
-                            tool_name=fc.name,
-                            arguments=args_dict,
-                            call_id=f"call_{idx}_{fc.name}"
-                        )
-                    )
-
-            text_resp = None
-            try:
-                text_resp = response.text
-            except Exception:
-                # When only function calls are present, accessing .text might raise or be empty
-                pass
-
-            return AgentTurnResult(
-                text_response=text_resp,
-                tool_calls=proposals,
-                finish_reason="tool_call" if proposals else "stop",
-                prompt_tokens=prompt_tokens,
-                candidates_tokens=candidates_tokens,
-                total_tokens=total_tokens,
-                model_name=self.model_name
-            )
-        except APIError as e:
-            logger.error(f"Gemini API error during agent turn: {e.message}")
-            raise map_gemini_api_error(e) from e
-
-    async def provider_health(self) -> Dict[str, Any]:
-        """
-        Verifies API key validity and model responsiveness with a 1-token test prompt.
-        """
+    async def provider_health(self):
+        result = {"provider": self.provider_name, "model": self.model_name}
         try:
-            config = types.GenerateContentConfig(
-                temperature=0.0,
-                max_output_tokens=5
-            )
-            resp = await asyncio.to_thread(
-                self.client.models.generate_content,
-                model=self.model_name,
-                contents="ping",
-                config=config
-            )
-            return {
-                "status": "healthy",
-                "provider": "google_gemini",
-                "model": self.model_name,
-                "verified": bool(resp and resp.text)
-            }
-        except Exception as e:
-            logger.error(f"Gemini health check failed: {e}")
-            return {
-                "status": "unhealthy",
-                "provider": "google_gemini",
-                "model": self.model_name,
-                "error": str(e)
-            }
-
+            response = await self._generate("Reply READY.", temperature=0, max_output_tokens=64)
+            if not response.text:
+                raise GeminiProviderError("Gemini returned no answer text.")
+            return {**result, "response_model": response.model_version, "status": "healthy", "verified": True}
+        except ProviderUnavailableError as exc:
+            return {**result, "status": "unhealthy", "verified": False, "error": str(exc)}

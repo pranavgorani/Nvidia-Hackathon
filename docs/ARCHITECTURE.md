@@ -1,0 +1,40 @@
+# DocuFlow AI Agent OS — Architecture & Deployment
+
+## Overview
+
+DocuFlow AI Agent OS converts unstructured real estate inquiry documents into verified CRM operations gated by human approval.
+
+```text
+Next.js 15 Console (frontend)
+   │  /api/* proxy or Vercel Services rewrite
+   ▼
+FastAPI Backend (backend/app/main.py)
+   ├── Auth & RBAC Middleware (JWT + X-Organization-Id tenant isolation)
+   ├── Document Intelligence (PDF via pypdf, UTF-8 TXT/CSV, signature validation)
+   ├── AI Provider Abstraction (nvidia_nim, nebius, google_gemini, deterministic)
+   ├── Property Intake Orchestrator (durable WorkflowExecution + WorkflowStep checkpoints)
+   ├── Human Approval Engine (SHA-256 payload & binding hash, compare-and-set execution)
+   ├── CRM Service (atomic writes + database read-back verification)
+   ├── Proof of Execution (canonical SHA-256 ExecutionReceipt + /receipt/verify)
+   └── Audit Trail (append-only AuditEvent records with correlation IDs)
+```
+
+## AI Provider Abstraction
+
+- `backend/app/providers/base.py`: Provider-neutral `BaseAIProvider` contract (`generate_response`, `generate_structured_response`, `execute_agent_turn`, `stream_response`, `provider_health`).
+- `backend/app/providers/chat_completions.py`: OpenAI-compatible HTTPS adapter shared by NVIDIA NIM and Nebius Token Factory with strict HTTPS URL checks, timeouts, bounded retries, JSON Schema validation, and response-model verification.
+- `backend/app/providers/gemini.py`: Official `google-genai` SDK adapter with automatic function calling disabled (`AutomaticFunctionCallingConfig(disable=True)`).
+- `backend/app/providers/deterministic.py`: Offline labeled-field inquiry parser for reproducible local QA and demonstrations.
+
+## Execution & Approval Lifecycle
+
+1. **Upload & Validation:** `StorageService` checks extension, declared MIME type, magic-byte file signature, size ceiling, and UTF-8 validity for text/CSV.
+2. **Extraction & Citations:** `DocumentIntelligenceService` extracts raw text, captures structured inquiry fields alongside source snippets/page numbers/confidence heuristics, and records `_provider` provenance.
+3. **Orchestration & Risk Checks:** `PropertyIntakeAgent` enforces extraction completeness, scans document text for suspicious prompt-injection directives (`detect_risk_flags`), deduplicates against existing tenant CRM records, and proposes a typed `create_lead` or `update_lead` operation.
+4. **Approval Gate:** `ApprovalService` hashes the canonical payload (`SHA-256`), creates a `binding_hash` audit event, sets `WorkflowExecution.status = "paused_for_approval"`, and pauses.
+5. **Compare-and-Set Execution & Receipt:** On `Approve & execute`, an atomic SQL `UPDATE ... WHERE status = 'pending' AND expires_at > now` prevents replay/races. After database write and `session.refresh(lead)` field-by-field verification, `ExecutionReceipt` is written in the same commit transaction.
+
+## Deployment & Persistence Notes
+
+- **Vercel Multi-Services (`vercel.json`):** Declares `backend` (`root: "backend"`, `framework: "fastapi"`) and `frontend` (`root: "frontend"`, `framework: "nextjs"`, internal binding `BACKEND_URL`), with explicit rewrites for `/api/(.*)`, `/health`, `/docs`, and `/openapi.json`.
+- **Production Persistence Limitation:** Default local configuration uses SQLite (`sqlite+aiosqlite:///./docuflow.db`) and local disk (`./storage/uploads`). Production serverless deployments require managed PostgreSQL (`postgresql+asyncpg://...`) and durable object storage because ephemeral serverless filesystems do not persist uploads or SQLite files across invocations.

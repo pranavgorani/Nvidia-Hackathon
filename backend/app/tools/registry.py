@@ -3,7 +3,7 @@ from typing import Any, Callable, Dict, List, Optional
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
-from google.genai import types
+from app.db.models import Skill
 
 from app.tools.schemas import (
     ListDocumentsInput, GetDocumentMetadataInput, GetExtractionInput, UpdateReviewedExtractionInput,
@@ -51,53 +51,14 @@ class ToolRegistry:
     def is_registered(self, name: str) -> bool:
         return name in self._tools
 
-    def get_gemini_declarations(self, allowed_tool_names: Optional[List[str]] = None) -> List[Any]:
-        """
-        Converts registered tools into Gemini types.FunctionDeclaration objects.
-        """
-        declarations = []
-        for name, tool in self._tools.items():
-            if allowed_tool_names and name not in allowed_tool_names:
-                continue
-
-            # Convert Pydantic schema to parameters dict
-            json_schema = tool.schema_cls.model_json_schema()
-            # Clean up properties for Gemini function declaration
-            params = {
-                "type": "OBJECT",
-                "properties": {},
-                "required": json_schema.get("required", [])
-            }
-            for prop_name, prop_data in json_schema.get("properties", {}).items():
-                p_type = prop_data.get("type", "string").upper()
-                if p_type == "INTEGER":
-                    p_type = "INTEGER"
-                elif p_type == "NUMBER":
-                    p_type = "NUMBER"
-                elif p_type == "BOOLEAN":
-                    p_type = "BOOLEAN"
-                elif p_type == "ARRAY":
-                    p_type = "ARRAY"
-                elif p_type == "OBJECT":
-                    p_type = "OBJECT"
-                else:
-                    p_type = "STRING"
-
-                params["properties"][prop_name] = {
-                    "type": p_type,
-                    "description": prop_data.get("description", "")
-                }
-
-            decl = types.FunctionDeclaration(
-                name=tool.name,
-                description=tool.description,
-                parameters=params
+    def get_declarations(self, allowed_tool_names: List[str]) -> List[dict]:
+        return [
+            {"name": tool.name, "description": tool.description, "parameters": tool.schema_cls.model_json_schema()}
+            for tool in self._tools.values()
+            if tool.name in allowed_tool_names and (
+                not tool.is_write_action or tool.name in {"request_approval", "create_lead", "update_lead"}
             )
-            declarations.append(decl)
-
-        if not declarations:
-            return []
-        return [types.Tool(function_declarations=declarations)]
+        ]
 
     async def execute_tool(
         self,
@@ -121,7 +82,7 @@ class ToolRegistry:
                 workflow_id=workflow_id,
                 tool_name=tool_name,
                 error_category="allowlist_rejection",
-                details={"arguments": arguments},
+                details={"reason": "unregistered tool"},
                 session=session
             )
             raise ValueError(error_msg)
@@ -141,10 +102,19 @@ class ToolRegistry:
                 workflow_id=workflow_id,
                 tool_name=tool_name,
                 error_category="schema_validation_error",
-                details={"errors": str(ve)},
+                details={"fields": [list(error["loc"]) for error in ve.errors()]},
                 session=session
             )
             raise ValueError(error_msg)
+
+        if tool_def.is_write_action:
+            raise PermissionError("Model tools cannot execute writes directly.")
+        allowed = await session.scalar(select(Skill.allowed_tools_json).join(
+            WorkflowExecution, WorkflowExecution.skill_id == Skill.skill_id
+        ).where(WorkflowExecution.id == workflow_id, WorkflowExecution.organization_id == organization_id,
+                WorkflowExecution.status == "running", Skill.is_enabled.is_(True)))
+        if not allowed or tool_name not in allowed:
+            raise PermissionError("Tool is outside this workflow's approved allowlist.")
 
         # Execute handler
         try:
@@ -357,7 +327,7 @@ class ToolRegistry:
     async def _handle_get_extraction(self, validated_input: GetExtractionInput, organization_id: str, session: AsyncSession, **kwargs):
         stmt = select(DocumentExtraction).where(
             and_(DocumentExtraction.document_id == validated_input.document_id, DocumentExtraction.organization_id == organization_id)
-        ).order_by(DocumentExtraction.created_at.desc())
+        ).order_by(DocumentExtraction.created_at.desc(), DocumentExtraction.id.desc()).limit(1)
         res = await session.execute(stmt)
         extraction = res.scalar_one_or_none()
         if not extraction:
@@ -386,6 +356,7 @@ class ToolRegistry:
         extraction = await document_intelligence_service.update_reviewed_extraction(
             extraction_id=validated_input.extraction_id,
             updated_fields=validated_input.updated_fields,
+            organization_id=organization_id,
             modified_by_id=actor_id,
             change_reason=validated_input.change_reason or "Tool update",
             session=session
@@ -596,7 +567,7 @@ class ToolRegistry:
         }
 
     async def _handle_get_workflow_history(self, validated_input: GetWorkflowHistoryInput, organization_id: str, session: AsyncSession, **kwargs):
-        stmt = select(WorkflowStep).where(WorkflowStep.workflow_id == validated_input.workflow_id).order_by(WorkflowStep.step_number.asc())
+        stmt = select(WorkflowStep).join(WorkflowExecution).where(WorkflowStep.workflow_id == validated_input.workflow_id, WorkflowExecution.organization_id == organization_id).order_by(WorkflowStep.step_number.asc())
         res = await session.execute(stmt)
         steps = res.scalars().all()
         return {

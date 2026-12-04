@@ -68,6 +68,7 @@ class Contact(Base):
     email = Column(String(255), nullable=True, index=True)
     phone = Column(String(50), nullable=True, index=True)
     company = Column(String(255), nullable=True)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -95,6 +96,7 @@ class Lead(Base):
     priority = Column(String(50), default="medium") # low, medium, high, urgent
     last_contact_date = Column(DateTime, nullable=True)
     next_follow_up = Column(DateTime, nullable=True)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -182,6 +184,7 @@ class Document(Base):
     processing_status = Column(String(50), default="uploaded", index=True) # uploaded, queued, processing, review_required, completed, failed
     raw_text = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -256,6 +259,7 @@ class WorkflowExecution(Base):
     context_data_json = Column(JSON, nullable=True)
     final_summary = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -294,6 +298,7 @@ class ApprovalRequest(Base):
     approver_notes = Column(Text, nullable=True)
     execution_result_json = Column(JSON, nullable=True)
     expires_at = Column(DateTime, nullable=False)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -317,7 +322,17 @@ class AuditEvent(Base):
     error_category = Column(String(100), nullable=True)
     details_json = Column(JSON, nullable=True)
     correlation_id = Column(String(64), nullable=False, index=True)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
     timestamp = Column(DateTime, default=utcnow, index=True)
+
+class ExecutionReceipt(Base):
+    __tablename__ = "execution_receipts"
+
+    workflow_id = Column(String(36), ForeignKey("workflow_executions.id"), primary_key=True)
+    organization_id = Column(String(36), ForeignKey("organizations.id"), nullable=False, index=True)
+    approval_id = Column(String(36), ForeignKey("approval_requests.id"), unique=True, nullable=False)
+    body = Column(JSON, nullable=False)
+    receipt_hash = Column(String(64), nullable=False)
 
 class IdempotencyRecord(Base):
     __tablename__ = "idempotency_records"

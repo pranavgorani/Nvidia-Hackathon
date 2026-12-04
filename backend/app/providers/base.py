@@ -1,6 +1,14 @@
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
+
+
+class ProviderUnavailableError(RuntimeError):
+    """A safe operational message suitable for the API client."""
+
+
+reported_model: ContextVar[Optional[str]] = ContextVar("reported_model", default=None)
 
 class ToolCallProposal(BaseModel):
     tool_name: str
@@ -17,6 +25,12 @@ class AgentTurnResult(BaseModel):
     model_name: str
 
 class BaseAIProvider(ABC):
+    provider_name = "unknown"
+    model_name = "unknown"
+
+    async def stream_response(self, prompt: str, system_instruction: Optional[str] = None):
+        yield await self.generate_response(prompt, system_instruction)
+
     @abstractmethod
     async def generate_response(
         self,

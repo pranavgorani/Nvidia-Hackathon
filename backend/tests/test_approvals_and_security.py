@@ -8,22 +8,35 @@ from app.core.security import compute_payload_hash
 
 @pytest.mark.asyncio
 async def test_approval_tamper_detection(db_session: AsyncSession):
-    # Create an approval request
+    from app.db.models import Organization, WorkflowExecution
+    org = Organization(name="Tamper Test Org", slug="tamper-test-org")
+    db_session.add(org)
+    await db_session.flush()
+    wf = WorkflowExecution(
+        organization_id=org.id,
+        skill_id="property_intake_agent",
+        status="running",
+        initial_instruction="Test tamper detection",
+    )
+    db_session.add(wf)
+    await db_session.flush()
+
     payload = {"contact_name": "Marcus Stone", "budget_range": "$1,200,000"}
     approval = await approval_service.create_approval_request(
-        organization_id="org_test_1",
-        workflow_id="wf_test_1",
-        requesting_user_id="user_test_1",
+        organization_id=org.id,
+        workflow_id=wf.id,
+        requesting_user_id=None,
         target_resource_type="lead",
         proposed_action="create_lead",
         proposed_payload=payload,
         session=db_session
     )
     assert approval.status == "pending"
-    original_hash = approval.payload_hash
 
-    # Simulate malicious actor altering payload in database
+    # Simulate malicious actor altering payload in database before decision
     approval.proposed_payload_json = {"contact_name": "Marcus Stone", "budget_range": "$99,999,999"}
+    approval.status = "executing"
+    approval.approver_user_id = "admin_1"
 
     # Attempting to execute approved action must fail with tamper error
     with pytest.raises(ValueError, match="tampered with or modified"):

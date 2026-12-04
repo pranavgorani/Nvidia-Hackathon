@@ -1,5 +1,5 @@
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # ==============================================================================
 # Document Tools Schemas
@@ -37,7 +37,8 @@ class GetLeadInput(BaseModel):
     lead_id: str = Field(description="Unique ID of the lead")
 
 class CreateLeadInput(BaseModel):
-    contact_name: str = Field(description="Full name of the contact")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    contact_name: str = Field(min_length=1, max_length=255, description="Full name of the contact")
     email: Optional[str] = Field(default=None, description="Email address")
     phone: Optional[str] = Field(default=None, description="Phone number")
     source: str = Field(default="Document Intake", description="Lead source")
@@ -52,6 +53,7 @@ class CreateLeadInput(BaseModel):
     contact_id: Optional[str] = Field(default=None, description="Existing contact ID if matched")
 
 class UpdateLeadInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     lead_id: str = Field(description="Unique ID of the lead to update")
     status: Optional[str] = Field(default=None, description="New status")
     priority: Optional[str] = Field(default=None, description="New priority")

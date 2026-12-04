@@ -1,171 +1,232 @@
-export function getBaseUrl(): string {
-  // If running on the server (SSR, Route handlers, or Next.js server components)
-  if (typeof window === "undefined") {
-    // In Vercel services mode, the service binding injects BACKEND_URL
-    return process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-  }
-  // In the browser:
-  // If NEXT_PUBLIC_API_URL is explicitly set, use it.
-  if (process.env.NEXT_PUBLIC_API_URL) {
-    return process.env.NEXT_PUBLIC_API_URL;
-  }
-  // Local development fallback if running on standard Next dev port without a reverse proxy rewrite
-  if (window.location.hostname === "localhost" && window.location.port === "3000") {
-    return "http://localhost:8000";
-  }
-  // Deployed / production relative path: rewrites route /api/(.*) directly to the backend service
-  return "";
+import type {
+  Approval,
+  AuditEvent,
+  Dashboard,
+  DemoStatus,
+  DocumentRow,
+  Extraction,
+  Fields,
+  Lead,
+  LeadView,
+  PagedResponse,
+  Profile,
+  Provider,
+  Receipt,
+  ReceiptVerification,
+  Skill,
+  Workflow,
+  WorkflowView,
+} from './types';
+
+const TOKEN = 'docuflow_token';
+const ORG = 'docuflow_org_id';
+
+export function getAuthToken() {
+  return typeof window === 'undefined' ? null : sessionStorage.getItem(TOKEN);
 }
 
-let cachedToken: string | null = null;
-let cachedOrgId: string | null = null;
-
-export function setAuthToken(token: string, orgId?: string) {
-  cachedToken = token;
-  if (orgId) cachedOrgId = orgId;
-  if (typeof window !== "undefined") {
-    localStorage.setItem("docuflow_token", token);
-    if (orgId) localStorage.setItem("docuflow_org_id", orgId);
+export function signOut() {
+  if (typeof window !== 'undefined') {
+    sessionStorage.removeItem(TOKEN);
+    sessionStorage.removeItem(ORG);
+    window.dispatchEvent(new Event('docuflow-signout'));
   }
 }
 
-export function getAuthToken(): string | null {
-  if (cachedToken) return cachedToken;
-  if (typeof window !== "undefined") {
-    cachedToken = localStorage.getItem("docuflow_token");
-  }
-  return cachedToken;
+interface Session {
+  access_token: string;
+  active_organization_id: string;
 }
 
-export function getActiveOrgId(): string | null {
-  if (cachedOrgId) return cachedOrgId;
-  if (typeof window !== "undefined") {
-    cachedOrgId = localStorage.getItem("docuflow_org_id");
+function buildHeaders(authenticated: boolean, extra?: HeadersInit, body?: BodyInit | null): Headers {
+  const headers = new Headers(extra);
+  if (authenticated && getAuthToken()) {
+    headers.set('Authorization', 'Bearer ' + getAuthToken());
+    const org = sessionStorage.getItem(ORG);
+    if (org) headers.set('X-Organization-Id', org);
   }
-  return cachedOrgId;
+  if (body && !(body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return headers;
 }
 
-async function request(endpoint: string, options: RequestInit = {}) {
-  const token = getAuthToken();
-  const orgId = getActiveOrgId();
+function apiUrl(endpoint: string): string {
+  return (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '') + endpoint;
+}
 
-  const headers: Record<string, string> = {
-    ...(options.headers as Record<string, string> || {}),
-  };
-
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
+async function request<T>(endpoint: string, options: RequestInit = {}, authenticated = true): Promise<T> {
+  const headers = buildHeaders(authenticated, options.headers, options.body);
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(endpoint), { ...options, headers, cache: 'no-store' });
+  } catch {
+    throw new Error('Unable to connect to the backend service. Check connectivity and try again.');
   }
-  if (orgId) {
-    headers["X-Organization-Id"] = orgId;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    if (res.status === 401 && authenticated) {
+      signOut();
+      throw new Error('Your session has expired. Please sign in again.');
+    }
+    const detail = data?.detail;
+    throw new Error(
+      typeof detail === 'string'
+        ? detail
+        : Array.isArray(detail)
+        ? detail.map((x: { msg?: string }) => x.msg || '').filter(Boolean).join('. ')
+        : `API request failed (${res.status}).`
+    );
   }
+  if (data === null) throw new Error('The API returned an unreadable response.');
+  return data;
+}
 
-  // Only set Content-Type if not FormData
-  if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
-    headers["Content-Type"] = "application/json";
-  }
+async function downloadText(endpoint: string, filename: string) {
+  const headers = buildHeaders(true);
+  const res = await fetch(apiUrl(endpoint), { headers, cache: 'no-store' });
+  if (!res.ok) throw new Error(`Export failed (${res.status}).`);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
 
-  const baseUrl = getBaseUrl();
-  const response = await fetch(`${baseUrl}${endpoint}`, {
-    ...options,
-    headers,
-  });
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ detail: "Unknown error occurred" }));
-    throw new Error(errorData.detail || `Request failed with status ${response.status}`);
-  }
-
-  return response.json();
+async function authenticate(path: string, body: Fields) {
+  const session = await request<Session>(
+    '/api/auth/' + path,
+    { method: 'POST', body: JSON.stringify(body) },
+    false
+  );
+  sessionStorage.setItem(TOKEN, session.access_token);
+  sessionStorage.setItem(ORG, session.active_organization_id);
 }
 
 export const api = {
   auth: {
-    login: async (email: string, password: string) => {
-      const data = await request("/api/auth/login", {
-        method: "POST",
-        body: JSON.stringify({ email, password }),
-      });
-      setAuthToken(data.access_token, data.active_organization_id);
-      return data;
-    },
-    register: async (email: string, fullName: string, password: string, orgName: string) => {
-      const data = await request("/api/auth/register", {
-        method: "POST",
-        body: JSON.stringify({ email, full_name: fullName, password, organization_name: orgName }),
-      });
-      setAuthToken(data.access_token, data.active_organization_id);
-      return data;
-    },
-    getMe: () => request("/api/auth/me"),
+    login: (email: string, password: string) => authenticate('login', { email, password }),
+    register: (email: string, full_name: string, password: string, organization_name: string) =>
+      authenticate('register', { email, full_name, password, organization_name }),
+    getMe: () => request<Profile>('/api/auth/me'),
   },
   dashboard: {
-    getMetrics: () => request("/api/dashboard/metrics"),
+    getMetrics: () => request<Dashboard>('/api/dashboard/metrics'),
+    checkProvider: () => request<Provider>('/api/dashboard/provider/check', { method: 'POST' }),
   },
   crm: {
     getLeads: (status?: string, search?: string) => {
       const params = new URLSearchParams();
-      if (status) params.append("status", status);
-      if (search) params.append("search", search);
-      return request(`/api/crm/leads?${params.toString()}`);
+      if (status) params.set('status', status);
+      if (search) params.set('search', search);
+      return request<Lead[]>('/api/crm/leads?' + params);
     },
-    createLead: (data: any) => request("/api/crm/leads", { method: "POST", body: JSON.stringify(data) }),
-    getLead: (leadId: string) => request(`/api/crm/leads/${leadId}`),
-    updateLead: (leadId: string, data: any) => request(`/api/crm/leads/${leadId}`, { method: "PUT", body: JSON.stringify(data) }),
-    getProperties: () => request("/api/crm/properties"),
-    getTasks: (status?: string) => request(`/api/crm/tasks${status ? `?status=${status}` : ""}`),
-    createTask: (data: any) => request("/api/crm/tasks", { method: "POST", body: JSON.stringify(data) }),
-    updateTaskStatus: (taskId: string, status: string) => request(`/api/crm/tasks/${taskId}/status?status=${status}`, { method: "PUT" }),
-    addLeadNote: (leadId: string, content: string) =>
-      request(`/api/crm/leads/${leadId}/notes`, {
-        method: "POST",
+    getLeadsPaged: (opts: {
+      page?: number;
+      page_size?: number;
+      status?: string;
+      priority?: string;
+      search?: string;
+      is_demo?: string;
+      sort_by?: string;
+      sort_dir?: string;
+    }) => {
+      const params = new URLSearchParams();
+      if (opts.page) params.set('page', String(opts.page));
+      if (opts.page_size) params.set('page_size', String(opts.page_size));
+      if (opts.status) params.set('status', opts.status);
+      if (opts.priority) params.set('priority', opts.priority);
+      if (opts.search) params.set('search', opts.search);
+      if (opts.is_demo === 'true' || opts.is_demo === 'false') params.set('is_demo', opts.is_demo);
+      if (opts.sort_by) params.set('sort_by', opts.sort_by);
+      if (opts.sort_dir) params.set('sort_dir', opts.sort_dir);
+      return request<PagedResponse<Lead>>('/api/crm/leads/paged?' + params);
+    },
+    getLead: (id: string) => request<LeadView>('/api/crm/leads/' + encodeURIComponent(id)),
+    createLead: (data: Fields) => request<Lead>('/api/crm/leads', { method: 'POST', body: JSON.stringify(data) }),
+    updateLead: (id: string, data: Fields) =>
+      request<Lead>('/api/crm/leads/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(data) }),
+    addLeadNote: (id: string, content: string) =>
+      request('/api/crm/leads/' + encodeURIComponent(id) + '/notes', {
+        method: 'POST',
         body: JSON.stringify({ content }),
       }),
+    exportCsv: () => downloadText('/api/crm/leads/export', 'docuflow-leads.csv'),
   },
   documents: {
     upload: (file: File) => {
-      const formData = new FormData();
-      formData.append("file", file);
-      return request("/api/documents/upload", { method: "POST", body: formData });
+      const data = new FormData();
+      data.append('file', file);
+      return request<DocumentRow>('/api/documents/upload', { method: 'POST', body: data });
     },
-    list: (status?: string) => request(`/api/documents${status ? `?status=${status}` : ""}`),
-    get: (id: string) => request(`/api/documents/${id}`),
-    process: (id: string) => request(`/api/documents/${id}/process`, { method: "POST" }),
-    getExtraction: (id: string) => request(`/api/documents/${id}/extraction`),
-    reviewExtraction: (id: string, updatedFields: any, reason?: string) =>
-      request(`/api/documents/extractions/${id}/review`, {
-        method: "PUT",
-        body: JSON.stringify({ updated_fields: updatedFields, change_reason: reason }),
+    list: (status?: string) =>
+      request<DocumentRow[]>('/api/documents' + (status ? '?status=' + encodeURIComponent(status) : '')),
+    get: (id: string) =>
+      request<{ document: DocumentRow; extraction: Extraction | null }>('/api/documents/' + encodeURIComponent(id)),
+    process: (id: string) =>
+      request<Extraction>('/api/documents/' + encodeURIComponent(id) + '/process', { method: 'POST' }),
+    reviewExtraction: (id: string, updated_fields: Fields, change_reason: string) =>
+      request<Extraction>('/api/documents/extractions/' + encodeURIComponent(id) + '/review', {
+        method: 'PUT',
+        body: JSON.stringify({ updated_fields, change_reason }),
       }),
   },
   agent: {
-    run: (instruction: string, skillId?: string, documentId?: string, contextData?: any) =>
-      request("/api/agent/run", {
-        method: "POST",
-        body: JSON.stringify({
-          instruction,
-          skill_id: skillId || "property_intake_agent",
-          document_id: documentId,
-          context_data: contextData,
-        }),
+    run: (instruction: string, document_id?: string) =>
+      request<{
+        workflow_id: string;
+        status: string;
+        approval_id?: string;
+        proposed_action?: string;
+        proposed_payload?: Fields;
+        risk_flags?: string[];
+        error?: string;
+      }>('/api/agent/run', {
+        method: 'POST',
+        body: JSON.stringify({ instruction, skill_id: 'property_intake_agent', document_id: document_id || null }),
       }),
-    getWorkflows: (status?: string) => request(`/api/agent/workflows${status ? `?status=${status}` : ""}`),
-    getWorkflow: (id: string) => request(`/api/agent/workflows/${id}`),
+    getWorkflows: (status?: string) =>
+      request<Workflow[]>('/api/agent/workflows' + (status ? '?status=' + encodeURIComponent(status) : '')),
+    getWorkflow: (id: string) => request<WorkflowView>('/api/agent/workflows/' + encodeURIComponent(id)),
+    cancel: (id: string) =>
+      request<{ status: string; workflow_id: string }>('/api/agent/workflows/' + encodeURIComponent(id) + '/cancel', {
+        method: 'POST',
+      }),
+    getReceipt: (id: string) => request<Receipt>('/api/agent/workflows/' + encodeURIComponent(id) + '/receipt'),
+    verifyReceipt: (id: string) =>
+      request<ReceiptVerification>('/api/agent/workflows/' + encodeURIComponent(id) + '/receipt/verify'),
   },
   approvals: {
-    list: (status?: string) => request(`/api/approvals${status ? `?status=${status}` : ""}`),
-    get: (id: string) => request(`/api/approvals/${id}`),
-    decide: (id: string, decision: "approve" | "reject", notes?: string) =>
-      request(`/api/approvals/${id}/decide`, {
-        method: "POST",
+    list: (status?: string) =>
+      request<Approval[]>('/api/approvals' + (status ? '?status=' + encodeURIComponent(status) : '')),
+    get: (id: string) => request<Approval>('/api/approvals/' + encodeURIComponent(id)),
+    decide: (id: string, decision: 'approve' | 'reject', notes?: string) =>
+      request('/api/approvals/' + encodeURIComponent(id) + '/decide', {
+        method: 'POST',
         body: JSON.stringify({ decision, notes }),
       }),
   },
   skills: {
-    list: () => request("/api/skills"),
-    get: (id: string) => request(`/api/skills/${id}`),
+    list: () => request<Skill[]>('/api/skills'),
   },
   audit: {
-    getLogs: (actionType?: string) => request(`/api/audit/logs${actionType ? `?action_type=${actionType}` : ""}`),
+    getLogs: () => request<AuditEvent[]>('/api/audit/logs'),
+    getLogsPaged: (opts: { page?: number; page_size?: number; action_type?: string; outcome?: string; search?: string }) => {
+      const params = new URLSearchParams();
+      if (opts.page) params.set('page', String(opts.page));
+      if (opts.page_size) params.set('page_size', String(opts.page_size));
+      if (opts.action_type) params.set('action_type', opts.action_type);
+      if (opts.outcome) params.set('outcome', opts.outcome);
+      if (opts.search) params.set('search', opts.search);
+      return request<PagedResponse<AuditEvent>>('/api/audit/logs/paged?' + params);
+    },
+    exportAudit: (format: 'json' | 'csv') => downloadText('/api/audit/export?format=' + format, 'docuflow-audit.' + format),
+  },
+  demo: {
+    status: () => request<DemoStatus>('/api/demo/status'),
+    seed: (count = 100) => request('/api/demo/seed', { method: 'POST', body: JSON.stringify({ count }) }),
+    reset: () => request('/api/demo/reset', { method: 'POST' }),
   },
 };

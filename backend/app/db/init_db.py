@@ -1,6 +1,7 @@
 import json
+from app.core.config import settings
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, text
 from app.core.database import engine, Base
 from app.core.security import get_password_hash
 from app.db.models import User, Organization, OrganizationMember, Skill, Property
@@ -66,6 +67,21 @@ INITIAL_SKILLS = [
 async def init_models():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        if engine.dialect.name == "sqlite":
+            for table in (
+                "crm_contacts",
+                "crm_leads",
+                "documents",
+                "workflow_executions",
+                "approval_requests",
+                "audit_events",
+            ):
+                cols = (await conn.execute(text(f"PRAGMA table_info({table})"))).fetchall()
+                col_names = {row[1] for row in cols}
+                if "is_demo" not in col_names:
+                    await conn.execute(
+                        text(f"ALTER TABLE {table} ADD COLUMN is_demo BOOLEAN NOT NULL DEFAULT 0")
+                    )
 
 async def seed_data(session: AsyncSession):
     # Check if admin user exists
@@ -73,7 +89,7 @@ async def seed_data(session: AsyncSession):
     res = await session.execute(user_stmt)
     existing_user = res.scalar_one_or_none()
 
-    if not existing_user:
+    if settings.APP_ENV == "test" and not existing_user:
         admin_user = User(
             email="admin@docuflow.ai",
             full_name="DocuFlow Admin",

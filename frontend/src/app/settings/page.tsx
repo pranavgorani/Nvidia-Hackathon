@@ -1,103 +1,235 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Settings, ShieldCheck, Building, Key, AlertTriangle, Cpu } from "lucide-react";
-import { api } from "@/lib/api";
+import { useCallback, useEffect, useState } from 'react';
+import { Cpu, Database, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { api } from '@/lib/api';
+import { localTime, message, type DemoStatus, type Provider } from '@/lib/types';
+import { LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
+import { useProfile } from '@/components/ConsoleShell';
 
 export default function SettingsPage() {
-  const [profile, setProfile] = useState<any>(null);
+  const profile = useProfile();
+  const [provider, setProvider] = useState<Provider | null>(null);
+  const [demoStatus, setDemoStatus] = useState<DemoStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [actionNote, setActionNote] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
-  useEffect(() => {
-    async function loadData() {
-      try {
-        setLoading(true);
-        const me = await api.auth.getMe();
-        setProfile(me);
-      } catch (e) {
-        console.warn("Could not load settings:", e);
-      } finally {
-        setLoading(false);
-      }
+  const loadSettings = useCallback(async () => {
+    try {
+      setLoading(true);
+      setLoadError('');
+      const [metrics, demo] = await Promise.all([api.dashboard.getMetrics(), api.demo.status()]);
+      setProvider(metrics.ai_provider);
+      setDemoStatus(demo);
+    } catch (err) {
+      setLoadError(message(err));
+    } finally {
+      setLoading(false);
     }
-    loadData();
   }, []);
 
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  async function handleCheckProvider() {
+    try {
+      setChecking(true);
+      setActionError('');
+      setActionNote('');
+      const res = await api.dashboard.checkProvider();
+      setProvider(res);
+      setActionNote(
+        res.verified
+          ? `Verified live model response from ${res.name} (${res.response_model || res.model}).`
+          : `Provider check completed with status: ${res.status}.`
+      );
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function handleSeedDemo() {
+    try {
+      setSeeding(true);
+      setActionError('');
+      setActionNote('');
+      await api.demo.seed(100);
+      await loadSettings();
+      setActionNote('Synthetic demo dataset (100 leads + related records) is loaded.');
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setSeeding(false);
+    }
+  }
+
+  async function handleResetDemo() {
+    try {
+      setResetting(true);
+      setActionError('');
+      setActionNote('');
+      await api.demo.reset();
+      await loadSettings();
+      setActionNote('Removed synthetic demo records while preserving all real customer records.');
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  const canManageDemo = ['owner', 'admin'].includes(profile.current_organization.role);
+
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
-      <div>
-        <h1 className="text-xl font-bold text-white flex items-center gap-2">
-          <Settings className="h-6 w-6 text-slate-400" />
-          <span>Organization & Technology Settings</span>
-        </h1>
-        <p className="text-xs text-slate-400 mt-0.5">
-          Tenant configuration, AI inference parameters, security boundaries, and infrastructure disclosures.
-        </p>
+    <div className="stack">
+      <PageTitle
+        title="Settings"
+        description="Tenant boundary, active server-side AI provider configuration, and isolated demo dataset controls."
+      >
+        <button className="secondary" onClick={loadSettings} disabled={loading}>
+          <RefreshCw size={14} />
+          Refresh
+        </button>
+      </PageTitle>
+
+      <LoadState loading={loading} error={loadError} reload={loadSettings} />
+      {actionError ? (
+        <div role="alert" className="error">
+          {actionError}
+        </div>
+      ) : null}
+      {actionNote ? <div className="banner banner-demo">{actionNote}</div> : null}
+
+      <div className="grid-two">
+        <section className="panel stack">
+          <h2>Tenant & Identity</h2>
+          <div className="data-list">
+            <div className="data-row">
+              <div>
+                <strong>Organization</strong>
+                <small className="mono">{profile.current_organization.id}</small>
+              </div>
+              <span>{profile.current_organization.name}</span>
+            </div>
+            <div className="data-row">
+              <div>
+                <strong>Operator</strong>
+                <small>{profile.user.email}</small>
+              </div>
+              <span>{profile.user.full_name}</span>
+            </div>
+            <div className="data-row">
+              <div>
+                <strong>Assigned Role</strong>
+                <small>CRM writes and approvals are role-enforced on the backend</small>
+              </div>
+              <Tag value={profile.current_organization.role} />
+            </div>
+          </div>
+        </section>
+
+        <section className="panel stack">
+          <div className="section-head">
+            <h2>Active AI Provider</h2>
+            {provider ? <Tag value={provider.status || 'unverified'} /> : null}
+          </div>
+          <div className="data-list">
+            <div className="data-row">
+              <div>
+                <strong>Provider</strong>
+                <small>{provider?.infrastructure || 'Server-side inference adapter'}</small>
+              </div>
+              <span className="mono">{provider?.name || 'unconfigured'}</span>
+            </div>
+            <div className="data-row">
+              <div>
+                <strong>Model identifier</strong>
+                <small>Checked: {provider?.checked_at ? localTime(provider.checked_at) : 'Not checked'}</small>
+              </div>
+              <span className="mono break">{provider?.model || 'Not configured'}</span>
+            </div>
+            <div className="data-row">
+              <div>
+                <strong>Live verification</strong>
+                <small>{provider?.error || 'Live inference is only marked verified after a matching response.'}</small>
+              </div>
+              <Tag value={provider?.verified ? 'approved' : provider?.status || 'unverified'} />
+            </div>
+          </div>
+          <button className="primary" onClick={handleCheckProvider} disabled={checking}>
+            <Cpu size={14} />
+            {checking ? 'Probing active provider…' : 'Check provider connectivity'}
+          </button>
+        </section>
       </div>
 
-      {/* Organization Details */}
-      <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
-        <h2 className="text-sm font-bold text-white flex items-center gap-2">
-          <Building className="h-4 w-4 text-emerald-400" />
-          <span>Tenant Context</span>
-        </h2>
-
-        <div className="grid grid-cols-2 gap-4 text-xs">
-          <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-            <span className="text-slate-500 block mb-1">Organization Name</span>
-            <strong className="text-white text-sm">{profile?.current_organization?.name || "Acme Real Estate Holdings"}</strong>
+      <section className="panel stack">
+        <div className="section-head">
+          <div>
+            <h2>Isolated Synthetic Demo Dataset</h2>
+            <p className="muted">
+              Populate up to 100 synthetic real estate leads and related records marked with DEMO labels. Real records are never modified or deleted.
+            </p>
           </div>
-          <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-            <span className="text-slate-500 block mb-1">Authenticated Role</span>
-            <strong className="text-emerald-400 capitalize text-sm">{profile?.current_organization?.role || "Owner"}</strong>
-          </div>
-        </div>
-      </div>
-
-      {/* AI Provider & Infrastructure Disclosure */}
-      <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-white flex items-center gap-2">
-            <Cpu className="h-4 w-4 text-emerald-400" />
-            <span>AI Inference Provider (SaaS2Agent Hackathon Stack)</span>
-          </h2>
-          <span className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            Active: Google Gemini API
-          </span>
+          {demoStatus ? (
+            <Tag value={demoStatus.demo_leads > 0 ? 'demo' : 'approved'} />
+          ) : null}
         </div>
 
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-3">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <span className="text-slate-500 block mb-0.5">Inference Provider:</span>
-              <strong className="text-slate-200 font-mono">google_gemini</strong>
+        {demoStatus ? (
+          <div className="metrics">
+            <div className="metric">
+              <Database size={16} />
+              <strong>{demoStatus.demo_leads}</strong>
+              <span>Synthetic demo leads</span>
             </div>
-            <div>
-              <span className="text-slate-500 block mb-0.5">Model Identifier:</span>
-              <strong className="text-emerald-400 font-mono">gemini-2.5-flash</strong>
+            <div className="metric">
+              <ShieldCheck size={16} />
+              <strong>{demoStatus.real_leads}</strong>
+              <span>Real business leads</span>
             </div>
-            <div>
-              <span className="text-slate-500 block mb-0.5">Official SDK:</span>
-              <strong className="text-slate-200 font-mono">google-genai (Python)</strong>
+            <div className="metric">
+              <Database size={16} />
+              <strong>{demoStatus.demo_documents}</strong>
+              <span>Synthetic demo documents</span>
             </div>
-            <div>
-              <span className="text-slate-500 block mb-0.5">Execution Boundary:</span>
-              <strong className="text-slate-200">Backend Server-Side Only</strong>
+            <div className="metric">
+              <Database size={16} />
+              <strong>{demoStatus.demo_audit_events}</strong>
+              <span>Synthetic audit events</span>
             </div>
           </div>
-        </div>
+        ) : null}
 
-        {/* Hackathon Disclosure Callout */}
-        <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-500/20 text-xs text-blue-200 space-y-1.5 leading-relaxed">
-          <div className="font-bold flex items-center gap-1.5 text-blue-300">
-            <ShieldCheck className="h-4 w-4" />
-            <span>Hackathon Technology Disclosure</span>
+        {canManageDemo && demoStatus?.allowed ? (
+          <div className="actions">
+            <button className="primary" onClick={handleSeedDemo} disabled={seeding}>
+              <Database size={14} />
+              {seeding ? 'Seeding 100 demo records…' : 'Seed 100 synthetic leads'}
+            </button>
+            <button
+              className="secondary"
+              onClick={handleResetDemo}
+              disabled={resetting || (demoStatus?.demo_leads || 0) === 0}
+            >
+              <Trash2 size={14} />
+              {resetting ? 'Resetting demo records…' : 'Reset demo records only'}
+            </button>
           </div>
-          <p>
-            The DocuFlow AI Agent OS inference integration uses the official <strong className="text-white">Google Gemini API</strong> via the <strong className="text-white">google-genai</strong> SDK. Old providers (NVIDIA Nemotron / Nebius inference) have been replaced with the Google Gemini API architecture.
+        ) : (
+          <p className="muted">
+            Demo seeding requires Owner or Admin role and non-production or explicitly enabled demo mode.
           </p>
-        </div>
-      </div>
+        )}
+      </section>
     </div>
   );
 }
