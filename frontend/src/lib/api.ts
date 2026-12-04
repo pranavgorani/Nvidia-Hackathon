@@ -110,6 +110,11 @@ export const api = {
     login: (email: string, password: string) => authenticate('login', { email, password }),
     register: (email: string, full_name: string, password: string, organization_name: string) =>
       authenticate('register', { email, full_name, password, organization_name }),
+    enterDemo: async () => {
+      const session = await request<Session>('/api/demo/session', { method: 'POST' }, false);
+      sessionStorage.setItem(TOKEN, session.access_token);
+      sessionStorage.setItem(ORG, session.active_organization_id);
+    },
     getMe: () => request<Profile>('/api/auth/me'),
   },
   dashboard: {

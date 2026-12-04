@@ -157,6 +157,16 @@ try {
   assert(reset.ok(), 'Demo reset returned ' + reset.status());
   assert.deepEqual((await request('/api/crm/leads')).map(row => row.id), [leadId]);
 
+  // Verify Sign out -> Skip sign-in (Demo) one-click entry
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await button('Skip sign-in (Demo)').waitFor();
+  await snap('auth-signin');
+  const demoSession = page.waitForResponse(apiPath('/api/demo/session', 'POST'));
+  await button('Skip sign-in (Demo)').click();
+  assert((await demoSession).ok(), 'Demo session returned error');
+  await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
+  await page.getByText('DEMO DATA — SYNTHETIC RECORDS', { exact: false }).waitFor();
+
   assert.deepEqual(responses, [], 'HTTP errors during demo QA');
   assert.deepEqual(errors, [], 'Browser console/runtime errors during demo QA');
   await writeFile(join(output, 'browser.json'), JSON.stringify({
