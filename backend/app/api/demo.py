@@ -19,6 +19,8 @@ from app.db.models import (
     Lead,
     Organization,
     OrganizationMember,
+    Property,
+    Task,
     User,
     WorkflowExecution,
 )
@@ -125,6 +127,7 @@ async def create_demo_session(request: Request, db: AsyncSession = Depends(get_d
         ],
         "active_organization_id": demo_org.id,
         "demo_expires_at": expires_at.isoformat(),
+        "seed_target_count": settings.DEMO_SAMPLE_COUNT,
     }
 
 
@@ -177,6 +180,19 @@ async def demo_status(
         or 0
     )
 
+    demo_properties = (
+        await db.scalar(
+            select(func.count(Property.id)).where(Property.organization_id == org_id, Property.is_demo.is_(True))
+        )
+        or 0
+    )
+    demo_tasks = (
+        await db.scalar(
+            select(func.count(Task.id)).where(Task.organization_id == org_id, Task.is_demo.is_(True))
+        )
+        or 0
+    )
+
     return {
         "allowed": _can_manage_org_demo(member),
         "is_demo_guest_org": bool(member.organization.is_demo_guest),
@@ -186,6 +202,8 @@ async def demo_status(
         "demo_workflows": demo_workflows,
         "demo_approvals": demo_approvals,
         "demo_audit_events": demo_audit,
+        "demo_properties": demo_properties,
+        "demo_tasks": demo_tasks,
     }
 
 

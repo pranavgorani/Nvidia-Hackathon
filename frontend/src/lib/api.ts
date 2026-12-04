@@ -1,6 +1,7 @@
 import type {
   Approval,
   AuditEvent,
+  Contact,
   Dashboard,
   DemoStatus,
   DocumentRow,
@@ -10,28 +11,62 @@ import type {
   LeadView,
   PagedResponse,
   Profile,
+  PropertyItem,
   Provider,
   ReadinessStatus,
   Receipt,
   ReceiptVerification,
   Skill,
+  TaskItem,
   Workflow,
   WorkflowView,
 } from './types';
+import { resetSandboxWorkspace, sandboxApi } from './sandbox';
 
 const TOKEN = 'docuflow_token';
 const ORG = 'docuflow_org_id';
+const GUEST_FLAG = 'docuflow_is_guest';
+const SANDBOX_FLAG = 'docuflow_sandbox_mode';
+const SANDBOX_REASON = 'docuflow_sandbox_reason';
 const REQUEST_TIMEOUT_MS = 25_000;
+
+let bootstrapPromise: Promise<void> | null = null;
 
 export function getAuthToken() {
   return typeof window === 'undefined' ? null : sessionStorage.getItem(TOKEN);
 }
 
-export function signOut() {
+export function isSandboxMode() {
+  return typeof window !== 'undefined' && sessionStorage.getItem(SANDBOX_FLAG) === '1';
+}
+
+export function getSandboxReason() {
+  return typeof window === 'undefined' ? '' : sessionStorage.getItem(SANDBOX_REASON) || '';
+}
+
+export function isGuestFlagSet() {
+  return typeof window !== 'undefined' && sessionStorage.getItem(GUEST_FLAG) === '1';
+}
+
+export function enableSandboxMode(reason = 'Live backend unavailable; running local deterministic sandbox.') {
+  if (typeof window === 'undefined') return;
+  sessionStorage.removeItem(TOKEN);
+  sessionStorage.removeItem(ORG);
+  sessionStorage.removeItem(GUEST_FLAG);
+  sessionStorage.setItem(SANDBOX_FLAG, '1');
+  sessionStorage.setItem(SANDBOX_REASON, reason);
+}
+
+export function disableSandboxMode() {
+  if (typeof window === 'undefined') return;
+  sessionStorage.removeItem(SANDBOX_FLAG);
+  sessionStorage.removeItem(SANDBOX_REASON);
+}
+
+export function notifySessionChanged() {
   if (typeof window !== 'undefined') {
-    sessionStorage.removeItem(TOKEN);
-    sessionStorage.removeItem(ORG);
-    window.dispatchEvent(new Event('docuflow-signout'));
+    window.dispatchEvent(new Event('docuflow-session-changed'));
+    window.dispatchEvent(new Event('docuflow-data-updated'));
   }
 }
 
@@ -57,7 +92,7 @@ function apiUrl(endpoint: string): string {
   return (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '') + endpoint;
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}, authenticated = true): Promise<T> {
+async function rawFetchJson<T>(endpoint: string, options: RequestInit = {}, authenticated = true): Promise<T> {
   const headers = buildHeaders(authenticated, options.headers, options.body);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -83,8 +118,10 @@ async function request<T>(endpoint: string, options: RequestInit = {}, authentic
 
   if (!res.ok) {
     if (res.status === 401 && authenticated) {
-      signOut();
-      throw new Error('Your session has expired. Please sign in again.');
+      sessionStorage.removeItem(TOKEN);
+      sessionStorage.removeItem(ORG);
+      sessionStorage.removeItem(GUEST_FLAG);
+      throw new Error('SESSION_EXPIRED');
     }
     if (res.status >= 500 || data === null) {
       const detail = typeof data?.detail === 'string' ? data.detail : '';
@@ -109,7 +146,70 @@ async function request<T>(endpoint: string, options: RequestInit = {}, authentic
   return data;
 }
 
+function scheduleBackgroundDemoExpansion(orgId: string) {
+  if (typeof window === 'undefined' || !orgId || isSandboxMode()) return;
+  const expandedKey = `docuflow_demo_expanded_${orgId}`;
+  if (sessionStorage.getItem(expandedKey) === '1') return;
+  sessionStorage.setItem(expandedKey, '1');
+  rawFetchJson('/api/demo/seed', { method: 'POST', body: JSON.stringify({ count: 100 }) }, true)
+    .then(() => {
+      window.dispatchEvent(new Event('docuflow-data-updated'));
+    })
+    .catch(() => {
+      sessionStorage.removeItem(expandedKey);
+    });
+}
+
+export async function ensureGuestOrSession(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (getAuthToken() || isSandboxMode()) return;
+  if (!bootstrapPromise) {
+    bootstrapPromise = (async () => {
+      try {
+        const readiness = await api.health.checkReady();
+        if (!readiness.ready) {
+          enableSandboxMode(readiness.database?.reason || 'Backend database is not ready — running local sandbox.');
+          return;
+        }
+        const session = await rawFetchJson<Session>('/api/demo/session', { method: 'POST' }, false);
+        disableSandboxMode();
+        sessionStorage.setItem(TOKEN, session.access_token);
+        sessionStorage.setItem(ORG, session.active_organization_id);
+        sessionStorage.setItem(GUEST_FLAG, '1');
+        scheduleBackgroundDemoExpansion(session.active_organization_id);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'Backend service unreachable.';
+        enableSandboxMode(reason);
+      } finally {
+        bootstrapPromise = null;
+      }
+    })();
+  }
+  await bootstrapPromise;
+}
+
+async function request<T>(endpoint: string, options: RequestInit = {}, authenticated = true): Promise<T> {
+  if (authenticated) {
+    await ensureGuestOrSession();
+    if (isSandboxMode()) {
+      throw new Error('SANDBOX_ACTIVE');
+    }
+  }
+  try {
+    return await rawFetchJson<T>(endpoint, options, authenticated);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'SESSION_EXPIRED' && authenticated) {
+      await ensureGuestOrSession();
+      if (!isSandboxMode()) {
+        return rawFetchJson<T>(endpoint, options, true);
+      }
+    }
+    throw err;
+  }
+}
+
 async function downloadText(endpoint: string, filename: string) {
+  await ensureGuestOrSession();
   const headers = buildHeaders(true);
   const res = await fetch(apiUrl(endpoint), { headers, cache: 'no-store' });
   if (!res.ok) throw new Error(`Export failed (${res.status}).`);
@@ -123,13 +223,45 @@ async function downloadText(endpoint: string, filename: string) {
 }
 
 async function authenticate(path: string, body: Fields) {
-  const session = await request<Session>(
+  const session = await rawFetchJson<Session>(
     '/api/auth/' + path,
     { method: 'POST', body: JSON.stringify(body) },
     false
   );
+  disableSandboxMode();
   sessionStorage.setItem(TOKEN, session.access_token);
   sessionStorage.setItem(ORG, session.active_organization_id);
+  sessionStorage.removeItem(GUEST_FLAG);
+  notifySessionChanged();
+}
+
+export async function signOutToGuest() {
+  if (typeof window === 'undefined') return;
+  sessionStorage.removeItem(TOKEN);
+  sessionStorage.removeItem(ORG);
+  sessionStorage.removeItem(GUEST_FLAG);
+  disableSandboxMode();
+  resetSandboxWorkspace();
+  bootstrapPromise = null;
+  await ensureGuestOrSession();
+  notifySessionChanged();
+}
+
+export function signOut() {
+  void signOutToGuest();
+}
+
+async function withSandbox<T>(liveCall: () => Promise<T>, sandboxCall: () => Promise<T>): Promise<T> {
+  await ensureGuestOrSession();
+  if (isSandboxMode()) return sandboxCall();
+  try {
+    return await liveCall();
+  } catch (err) {
+    if (err instanceof Error && err.message === 'SANDBOX_ACTIVE') {
+      return sandboxCall();
+    }
+    throw err;
+  }
 }
 
 export const api = {
@@ -155,22 +287,33 @@ export const api = {
     register: (email: string, full_name: string, password: string, organization_name: string) =>
       authenticate('register', { email, full_name, password, organization_name }),
     enterDemo: async () => {
-      const session = await request<Session>('/api/demo/session', { method: 'POST' }, false);
+      const session = await rawFetchJson<Session>('/api/demo/session', { method: 'POST' }, false);
+      disableSandboxMode();
       sessionStorage.setItem(TOKEN, session.access_token);
       sessionStorage.setItem(ORG, session.active_organization_id);
+      sessionStorage.setItem(GUEST_FLAG, '1');
+      scheduleBackgroundDemoExpansion(session.active_organization_id);
+      notifySessionChanged();
     },
-    getMe: () => request<Profile>('/api/auth/me'),
+    getMe: () => withSandbox(() => request<Profile>('/api/auth/me'), sandboxApi.auth.getMe),
   },
   dashboard: {
-    getMetrics: () => request<Dashboard>('/api/dashboard/metrics'),
-    checkProvider: () => request<Provider>('/api/dashboard/provider/check', { method: 'POST' }),
+    getMetrics: () => withSandbox(() => request<Dashboard>('/api/dashboard/metrics'), sandboxApi.dashboard.getMetrics),
+    checkProvider: () =>
+      withSandbox(
+        () => request<Provider>('/api/dashboard/provider/check', { method: 'POST' }),
+        sandboxApi.dashboard.checkProvider
+      ),
   },
   crm: {
     getLeads: (status?: string, search?: string) => {
       const params = new URLSearchParams();
       if (status) params.set('status', status);
       if (search) params.set('search', search);
-      return request<Lead[]>('/api/crm/leads?' + params);
+      return withSandbox(
+        () => request<Lead[]>('/api/crm/leads?' + params),
+        () => sandboxApi.crm.getLeads(status, search)
+      );
     },
     getLeadsPaged: (opts: {
       page?: number;
@@ -191,77 +334,182 @@ export const api = {
       if (opts.is_demo === 'true' || opts.is_demo === 'false') params.set('is_demo', opts.is_demo);
       if (opts.sort_by) params.set('sort_by', opts.sort_by);
       if (opts.sort_dir) params.set('sort_dir', opts.sort_dir);
-      return request<PagedResponse<Lead>>('/api/crm/leads/paged?' + params);
+      return withSandbox(
+        () => request<PagedResponse<Lead>>('/api/crm/leads/paged?' + params),
+        () => sandboxApi.crm.getLeadsPaged(opts)
+      );
     },
-    getLead: (id: string) => request<LeadView>('/api/crm/leads/' + encodeURIComponent(id)),
-    createLead: (data: Fields) => request<Lead>('/api/crm/leads', { method: 'POST', body: JSON.stringify(data) }),
+    getLead: (id: string) =>
+      withSandbox(
+        () => request<LeadView>('/api/crm/leads/' + encodeURIComponent(id)),
+        () => sandboxApi.crm.getLead(id)
+      ),
+    createLead: (data: Fields) =>
+      withSandbox(
+        () => request<Lead>('/api/crm/leads', { method: 'POST', body: JSON.stringify(data) }),
+        () => sandboxApi.crm.createLead(data)
+      ),
     updateLead: (id: string, data: Fields) =>
-      request<Lead>('/api/crm/leads/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(data) }),
+      withSandbox(
+        () => request<Lead>('/api/crm/leads/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(data) }),
+        () => sandboxApi.crm.updateLead(id, data)
+      ),
     addLeadNote: (id: string, content: string) =>
-      request('/api/crm/leads/' + encodeURIComponent(id) + '/notes', {
-        method: 'POST',
-        body: JSON.stringify({ content }),
-      }),
-    exportCsv: () => downloadText('/api/crm/leads/export', 'docuflow-leads.csv'),
+      withSandbox(
+        () =>
+          request('/api/crm/leads/' + encodeURIComponent(id) + '/notes', {
+            method: 'POST',
+            body: JSON.stringify({ content }),
+          }),
+        () => sandboxApi.crm.addLeadNote(id, content)
+      ),
+    getContacts: (search?: string) => {
+      const params = new URLSearchParams();
+      if (search) params.set('search', search);
+      return withSandbox(
+        () => request<Contact[]>('/api/crm/contacts?' + params),
+        () => sandboxApi.crm.getContacts(search)
+      );
+    },
+    getProperties: (city?: string, propertyType?: string) => {
+      const params = new URLSearchParams();
+      if (city) params.set('city', city);
+      if (propertyType) params.set('property_type', propertyType);
+      return withSandbox(
+        () => request<PropertyItem[]>('/api/crm/properties?' + params),
+        () => sandboxApi.crm.getProperties(city, propertyType)
+      );
+    },
+    getTasks: (status?: string, leadId?: string) => {
+      const params = new URLSearchParams();
+      if (status) params.set('status', status);
+      if (leadId) params.set('lead_id', leadId);
+      return withSandbox(
+        () => request<TaskItem[]>('/api/crm/tasks?' + params),
+        () => sandboxApi.crm.getTasks(status, leadId)
+      );
+    },
+    createTask: (data: Fields) =>
+      withSandbox(
+        () => request<TaskItem>('/api/crm/tasks', { method: 'POST', body: JSON.stringify(data) }),
+        () => sandboxApi.crm.createTask(data)
+      ),
+    updateTaskStatus: (taskId: string, status: string) =>
+      withSandbox(
+        () =>
+          request<TaskItem>(
+            '/api/crm/tasks/' + encodeURIComponent(taskId) + '/status?status=' + encodeURIComponent(status),
+            { method: 'PUT' }
+          ),
+        () => sandboxApi.crm.updateTaskStatus(taskId, status)
+      ),
+    exportCsv: () => withSandbox(() => downloadText('/api/crm/leads/export', 'docuflow-leads.csv'), sandboxApi.crm.exportCsv),
   },
   documents: {
-    upload: (file: File) => {
-      const data = new FormData();
-      data.append('file', file);
-      return request<DocumentRow>('/api/documents/upload', { method: 'POST', body: data });
-    },
+    upload: (file: File) =>
+      withSandbox(
+        () => {
+          const data = new FormData();
+          data.append('file', file);
+          return request<DocumentRow>('/api/documents/upload', { method: 'POST', body: data });
+        },
+        () => sandboxApi.documents.upload(file)
+      ),
     list: (status?: string) =>
-      request<DocumentRow[]>('/api/documents' + (status ? '?status=' + encodeURIComponent(status) : '')),
+      withSandbox(
+        () => request<DocumentRow[]>('/api/documents' + (status ? '?status=' + encodeURIComponent(status) : '')),
+        () => sandboxApi.documents.list(status)
+      ),
     get: (id: string) =>
-      request<{ document: DocumentRow; extraction: Extraction | null }>('/api/documents/' + encodeURIComponent(id)),
+      withSandbox(
+        () => request<{ document: DocumentRow; extraction: Extraction | null }>('/api/documents/' + encodeURIComponent(id)),
+        () => sandboxApi.documents.get(id)
+      ),
     process: (id: string) =>
-      request<Extraction>('/api/documents/' + encodeURIComponent(id) + '/process', { method: 'POST' }),
+      withSandbox(
+        () => request<Extraction>('/api/documents/' + encodeURIComponent(id) + '/process', { method: 'POST' }),
+        () => sandboxApi.documents.process(id)
+      ),
     reviewExtraction: (id: string, updated_fields: Fields, change_reason: string) =>
-      request<Extraction>('/api/documents/extractions/' + encodeURIComponent(id) + '/review', {
-        method: 'PUT',
-        body: JSON.stringify({ updated_fields, change_reason }),
-      }),
+      withSandbox(
+        () =>
+          request<Extraction>('/api/documents/extractions/' + encodeURIComponent(id) + '/review', {
+            method: 'PUT',
+            body: JSON.stringify({ updated_fields, change_reason }),
+          }),
+        () => sandboxApi.documents.reviewExtraction(id, updated_fields, change_reason)
+      ),
   },
   agent: {
     run: (instruction: string, document_id?: string) =>
-      request<{
-        workflow_id: string;
-        status: string;
-        approval_id?: string;
-        proposed_action?: string;
-        proposed_payload?: Fields;
-        risk_flags?: string[];
-        error?: string;
-      }>('/api/agent/run', {
-        method: 'POST',
-        body: JSON.stringify({ instruction, skill_id: 'property_intake_agent', document_id: document_id || null }),
-      }),
+      withSandbox(
+        () =>
+          request<{
+            workflow_id: string;
+            status: string;
+            approval_id?: string;
+            proposed_action?: string;
+            proposed_payload?: Fields;
+            risk_flags?: string[];
+            error?: string;
+          }>('/api/agent/run', {
+            method: 'POST',
+            body: JSON.stringify({ instruction, skill_id: 'property_intake_agent', document_id: document_id || null }),
+          }),
+        () => sandboxApi.agent.run(instruction, document_id)
+      ),
     getWorkflows: (status?: string) =>
-      request<Workflow[]>('/api/agent/workflows' + (status ? '?status=' + encodeURIComponent(status) : '')),
-    getWorkflow: (id: string) => request<WorkflowView>('/api/agent/workflows/' + encodeURIComponent(id)),
+      withSandbox(
+        () => request<Workflow[]>('/api/agent/workflows' + (status ? '?status=' + encodeURIComponent(status) : '')),
+        () => sandboxApi.agent.getWorkflows(status)
+      ),
+    getWorkflow: (id: string) =>
+      withSandbox(
+        () => request<WorkflowView>('/api/agent/workflows/' + encodeURIComponent(id)),
+        () => sandboxApi.agent.getWorkflow(id)
+      ),
     cancel: (id: string) =>
-      request<{ status: string; workflow_id: string }>('/api/agent/workflows/' + encodeURIComponent(id) + '/cancel', {
-        method: 'POST',
-      }),
-    getReceipt: (id: string) => request<Receipt>('/api/agent/workflows/' + encodeURIComponent(id) + '/receipt'),
+      withSandbox(
+        () => request<{ status: string; workflow_id: string }>('/api/agent/workflows/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
+        () => sandboxApi.agent.cancel(id)
+      ),
+    getReceipt: (id: string) =>
+      withSandbox(
+        () => request<Receipt>('/api/agent/workflows/' + encodeURIComponent(id) + '/receipt'),
+        () => sandboxApi.agent.getReceipt(id)
+      ),
     verifyReceipt: (id: string) =>
-      request<ReceiptVerification>('/api/agent/workflows/' + encodeURIComponent(id) + '/receipt/verify'),
+      withSandbox(
+        () => request<ReceiptVerification>('/api/agent/workflows/' + encodeURIComponent(id) + '/receipt/verify'),
+        () => sandboxApi.agent.verifyReceipt(id)
+      ),
   },
   approvals: {
     list: (status?: string) =>
-      request<Approval[]>('/api/approvals' + (status ? '?status=' + encodeURIComponent(status) : '')),
-    get: (id: string) => request<Approval>('/api/approvals/' + encodeURIComponent(id)),
+      withSandbox(
+        () => request<Approval[]>('/api/approvals' + (status ? '?status=' + encodeURIComponent(status) : '')),
+        () => sandboxApi.approvals.list(status)
+      ),
+    get: (id: string) =>
+      withSandbox(
+        () => request<Approval>('/api/approvals/' + encodeURIComponent(id)),
+        () => sandboxApi.approvals.get(id)
+      ),
     decide: (id: string, decision: 'approve' | 'reject', notes?: string) =>
-      request('/api/approvals/' + encodeURIComponent(id) + '/decide', {
-        method: 'POST',
-        body: JSON.stringify({ decision, notes }),
-      }),
+      withSandbox(
+        () =>
+          request('/api/approvals/' + encodeURIComponent(id) + '/decide', {
+            method: 'POST',
+            body: JSON.stringify({ decision, notes }),
+          }),
+        () => sandboxApi.approvals.decide(id, decision, notes)
+      ),
   },
   skills: {
-    list: () => request<Skill[]>('/api/skills'),
+    list: () => withSandbox(() => request<Skill[]>('/api/skills'), sandboxApi.skills.list),
   },
   audit: {
-    getLogs: () => request<AuditEvent[]>('/api/audit/logs'),
+    getLogs: () => withSandbox(() => request<AuditEvent[]>('/api/audit/logs'), sandboxApi.audit.getLogs),
     getLogsPaged: (opts: { page?: number; page_size?: number; action_type?: string; outcome?: string; search?: string }) => {
       const params = new URLSearchParams();
       if (opts.page) params.set('page', String(opts.page));
@@ -269,13 +517,24 @@ export const api = {
       if (opts.action_type) params.set('action_type', opts.action_type);
       if (opts.outcome) params.set('outcome', opts.outcome);
       if (opts.search) params.set('search', opts.search);
-      return request<PagedResponse<AuditEvent>>('/api/audit/logs/paged?' + params);
+      return withSandbox(
+        () => request<PagedResponse<AuditEvent>>('/api/audit/logs/paged?' + params),
+        () => sandboxApi.audit.getLogsPaged(opts)
+      );
     },
-    exportAudit: (format: 'json' | 'csv') => downloadText('/api/audit/export?format=' + format, 'docuflow-audit.' + format),
+    exportAudit: (format: 'json' | 'csv') =>
+      withSandbox(
+        () => downloadText('/api/audit/export?format=' + format, 'docuflow-audit.' + format),
+        () => sandboxApi.audit.exportAudit(format)
+      ),
   },
   demo: {
-    status: () => request<DemoStatus>('/api/demo/status'),
-    seed: (count = 100) => request('/api/demo/seed', { method: 'POST', body: JSON.stringify({ count }) }),
-    reset: () => request('/api/demo/reset', { method: 'POST' }),
+    status: () => withSandbox(() => request<DemoStatus>('/api/demo/status'), sandboxApi.demo.status),
+    seed: (count = 100) =>
+      withSandbox(
+        () => request('/api/demo/seed', { method: 'POST', body: JSON.stringify({ count }) }),
+        () => sandboxApi.demo.seed(count)
+      ),
+    reset: () => withSandbox(() => request('/api/demo/reset', { method: 'POST' }), sandboxApi.demo.reset),
   },
 };

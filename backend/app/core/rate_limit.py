@@ -29,8 +29,8 @@ class SlidingWindowRateLimiter:
         bucket.append(now)
 
 
-auth_rate_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
-demo_rate_limiter = SlidingWindowRateLimiter(max_requests=12, window_seconds=60)
+auth_rate_limiter = SlidingWindowRateLimiter(max_requests=40, window_seconds=60)
+demo_rate_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
 
 
 def client_ip(request: Request) -> str:

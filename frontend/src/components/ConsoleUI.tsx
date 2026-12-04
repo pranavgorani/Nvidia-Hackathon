@@ -57,8 +57,13 @@ export function LoadState({
   }
   if (loading) {
     return (
-      <div role="status" className="status-box">
-        Loading records…
+      <div role="status" aria-label="Loading records…" className="skeleton-stack">
+        <div className="skeleton-grid">
+          <div className="skeleton-card" />
+          <div className="skeleton-card" />
+          <div className="skeleton-card" />
+          <div className="skeleton-card" />
+        </div>
       </div>
     );
   }

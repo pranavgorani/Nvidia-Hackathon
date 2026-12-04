@@ -1,6 +1,6 @@
 # Evaluation Results
 
-All results below were measured directly on branch `fix/production-authentication-and-demo` after the final edits.
+All results below were measured directly on branch `feat/direct-dashboard-auto-guest` after the final edits.
 
 ## 1. Automated Backend Suite (`pytest`)
 
@@ -10,7 +10,8 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest tests -v
 ```
 
-- **Result:** **35 passed, 0 failed** (`17.41s`)
+- **Result:** **35 passed, 0 failed** (`24.47s`)
+- **Migration Check:** `alembic upgrade head` verified cleanly through `0002_property_task_demo_flag`.
 - **Coverage across suites:**
   - `tests/test_approvals_and_security.py`: Tamper detection (`SHA-256` mismatch abort), end-to-end approval flow via API (`2 passed`)
   - `tests/test_auth_and_isolation.py`: Registration, login, cross-tenant lead isolation (`2 passed`)
@@ -27,7 +28,7 @@ cd backend
 
 - `npx.cmd tsc --noEmit`: **Passed (0 errors)**
 - `npm.cmd run lint`: **Passed (0 errors, 0 warnings)**
-- `npm.cmd run build` (Next.js `15.5.29`): **Passed** — compiled in `8.7s`, generated all 13 routes (`/`, `/workspace`, `/documents`, `/crm`, `/approvals`, `/automations`, `/skills`, `/audit`, `/settings`, `/_not-found`, `/icon.svg`).
+- `npm.cmd run build` (Next.js `15.5.29`): **Passed** — compiled in `4.1s`, generated all 13 routes (`/`, `/workspace`, `/documents`, `/crm`, `/approvals`, `/automations`, `/skills`, `/audit`, `/settings`, `/_not-found`, `/icon.svg`).
 
 ## 3. Browser End-to-End QA (`frontend/tests/browser.mjs`)
 
@@ -35,17 +36,18 @@ Executed against local Next.js production server (`npm.cmd start` on `http://loc
 
 - **Browser:** Chromium `158.0.8127.107`
 - **Verified E2E Flows:**
-  - Account registration (`Juniper Property Group`), live `/api/ready` banner (`Backend ready (sqlite)`), and Overview load
-  - `.txt` inquiry upload (`Mira-Patel.txt`), Property Intake execution (`paused_for_approval`), refresh persistence on `/workspace?workflow=...`, `Approve & execute`, CRM lead read-back (`mira.patel@example.com`), and server-side receipt verification (`verified: true`, `hash_matches: true`, `approval_verified: true`, `database_verified: true`, `audit_event_count: 3`)
-  - Second inquiry (`Noah-Chen.txt`) `Reject action` verification confirming no CRM lead was created
-  - 45 page/viewport checks across 9 routes at widths `360px`, `768px`, `1024px`, `1440px`, `1920px`: **0 horizontal overflows (`scrollWidth === width`)**, **0 HTTP >= 400 responses**, **0 console/runtime errors**
-  - Synthetic 100-lead dataset load via `/settings`, `DEMO DATA` banner & `101` total leads verification on `/`, `Showing 1–25 of 101 leads` & `Showing 26–50 of 101 leads` pagination on `/crm`, and safe demo-only reset preserving `Mira Patel`
-  - `Sign out` back to the redesigned two-column sign-in console (`auth-signin.png`) followed by one-click `Launch Judge Demo` (`POST /api/demo/session`) entering an isolated tenant with `DEMO DATA — SYNTHETIC RECORDS`.
+  - Fresh browser context opens `/` directly into the Overview dashboard with zero login screen or manual demo gate, automatically establishes an isolated guest session (`POST /api/demo/session`), and lazily expands to `100` synthetic CRM leads (`DEMO DATA — SYNTHETIC RECORDS`).
+  - Reloading `/` preserves the exact same `organization_id`; a second fresh browser context receives a distinct isolated guest `organization_id`.
+  - `/crm` verifies 100-lead pagination (`Showing 1–25 of 100 leads` -> `Showing 26–50 of 100 leads`) alongside `Contacts Directory (50)`, `Property Inventory (12)`, and `Follow-up Tasks (25)` tabs.
+  - Optional account registration in `/settings#account` (`Juniper Property Group`), `.txt` inquiry upload (`Mira-Patel.txt`), Property Intake execution (`paused_for_approval`), refresh persistence on `/workspace?workflow=...`, `Approve & execute`, CRM lead read-back (`mira.patel@example.com`), and server-side receipt verification (`verified: true`, `hash_matches: true`, `approval_verified: true`, `database_verified: true`, `audit_event_count: 3`).
+  - Second inquiry (`Noah-Chen.txt`) `Reject action` verification confirming no CRM lead was created.
+  - 45 page/viewport checks across 9 routes at widths `360px`, `768px`, `1024px`, `1440px`, `1920px`: **0 horizontal overflows (`scrollWidth === width`)**, **0 HTTP >= 400 responses**, **0 console/runtime errors**.
+  - Demo seed/reset preserving `Mira Patel` + `Sign out to guest workspace` cleanly rotating back to an `Isolated Guest` session without any login gate.
+  - Explicitly labeled `LOCAL SANDBOX MODE` fallback verified when `/api/ready` returns HTTP `503`.
 
 ## 4. Evidence Artifacts
 
 - [`docs/evidence/browser.json`](evidence/browser.json)
-- [`docs/evidence/auth-signin.png`](evidence/auth-signin.png)
 - [`docs/evidence/overview-1440.png`](evidence/overview-1440.png)
 - [`docs/evidence/overview-demo-100.png`](evidence/overview-demo-100.png)
 - [`docs/evidence/approval-review.png`](evidence/approval-review.png)
@@ -56,5 +58,4 @@ Executed against local Next.js production server (`npm.cmd start` on `http://loc
 ## 5. Remaining Limitations & Blocked External Verifications
 
 - **NVIDIA NIM / Nebius Live Inference:** Unverified locally because `NVIDIA_API_KEY` and `NEBIUS_API_KEY` are not configured in the workspace `.env`. Adapters are unit-tested via mocked HTTP transport only.
-- **Hosted Vercel Deployment & Live Managed Postgres:** Vercel CLI has no authenticated session on this host (`vercel.cmd` auth token missing), and no live `.vercel.app` URL or hosted `DATABASE_URL` is available in the local environment. Live Vercel redeployment, Vercel Runtime Logs inspection, and end-to-end tests against a live remote PostgreSQL instance must be run after setting the production environment variables in Vercel and deploying the pushed branch.
-- **Cloud Production Deployment:** Local QA verified SQLite + local disk uploads. Live Vercel Multi-Services deployment requires configuring managed PostgreSQL (`DATABASE_URL=postgresql+asyncpg://...`), durable object storage, `APP_SECRET_KEY`, and inference keys in Vercel project environment variables.
+- **Hosted Vercel Deployment & Live Managed Postgres:** Vercel plugin (`vercel-plugin`) and `vercel.cmd` CLI have no active authenticated session on this host, and no live `.vercel.app` URL or hosted `DATABASE_URL` is configured locally. Setting production `APP_SECRET_KEY` / `DATABASE_URL` in Vercel, running `alembic upgrade head` against hosted PostgreSQL, redeploying, and verifying the live `.vercel.app` URL require Vercel authentication first.

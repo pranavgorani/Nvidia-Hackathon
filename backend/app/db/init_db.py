@@ -85,6 +85,8 @@ async def init_models():
         for table in (
             "crm_contacts",
             "crm_leads",
+            "crm_properties",
+            "crm_tasks",
             "documents",
             "workflow_executions",
             "approval_requests",

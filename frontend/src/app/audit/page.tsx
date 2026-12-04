@@ -36,6 +36,11 @@ export default function AuditPage() {
 
   useEffect(() => {
     loadLogs();
+    const onRefresh = () => {
+      void loadLogs();
+    };
+    window.addEventListener('docuflow-data-updated', onRefresh);
+    return () => window.removeEventListener('docuflow-data-updated', onRefresh);
   }, [loadLogs]);
 
   const logs = paged?.items || [];

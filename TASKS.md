@@ -26,3 +26,11 @@
 - [x] Add `GET /health`, `GET /api/health`, `GET /api/ready`, sliding-window auth/demo rate limits, and isolated `POST /api/demo/session`
 - [x] Redesign two-column auth UI (`Backend ready` check, password toggle, `Confirm password`, `Launch Judge Demo`) and fix `next.config.mjs` Vercel rewrite
 - [x] Verify all 35 `pytest` checks, `tsc`, `eslint`, `next build` (`13` routes), and full Playwright E2E (`browser.mjs`)
+
+## P3 — Direct Dashboard Access, Auto Guest Workspace & Sandbox Mode (`feat/direct-dashboard-auto-guest`)
+- [x] Remove login landing screen from `/` and render full dashboard layout immediately (`ConsoleShell.tsx`, `Header.tsx`)
+- [x] Auto-establish isolated guest sessions on mount + background-expand to 100 leads, 30 docs, 20 workflows, 15 approvals, 100 audit events, contacts, properties, and follow-up tasks
+- [x] Add `is_demo` migration `0002_property_task_demo_flag` for `crm_properties` and `crm_tasks`
+- [x] Build deterministic local browser sandbox fallback (`frontend/src/lib/sandbox.ts`) with explicit UI labeling when live backend is `503`/offline
+- [x] Add optional Sign-in / Create account panel in `/settings#account`, skeleton loaders (`ConsoleUI.tsx`), and Contacts/Properties/Follow-up Tasks tabs in `/crm`
+- [x] Verify 35 `pytest` tests, `alembic upgrade head`, `tsc`, `eslint`, `next build`, and updated Playwright E2E (`browser.mjs`)

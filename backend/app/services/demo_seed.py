@@ -20,6 +20,8 @@ from app.db.models import (
     DocumentExtraction,
     Lead,
     Organization,
+    Property,
+    Task,
     WorkflowExecution,
     WorkflowStep,
 )
@@ -133,10 +135,26 @@ async def seed_demo_dataset(
             )
         ).all()
     )
+    existing_property_ids = set(
+        (
+            await session.scalars(
+                select(Property.id).where(Property.organization_id == organization_id, Property.is_demo.is_(True))
+            )
+        ).all()
+    )
+    existing_task_ids = set(
+        (
+            await session.scalars(
+                select(Task.id).where(Task.organization_id == organization_id, Task.is_demo.is_(True))
+            )
+        ).all()
+    )
 
     created_counts = {
         "leads": 0,
         "contacts": 0,
+        "properties": 0,
+        "tasks": 0,
         "documents": 0,
         "workflows": 0,
         "approvals": 0,
@@ -371,6 +389,60 @@ async def seed_demo_dataset(
             )
             created_counts["audit_events"] += 1
 
+    prop_target = min(12, count) if count > 0 else 0
+    for i in range(1, prop_target + 1):
+        prop_id = _demo_uuid(organization_id, "property", i)
+        if prop_id not in existing_property_ids:
+            city = CITIES[(i - 1) % len(CITIES)]
+            prop_type = PROPERTY_TYPES[(i - 1) % len(PROPERTY_TYPES)]
+            min_b, max_b, _ = BUDGET_BANDS[(i - 1) % len(BUDGET_BANDS)]
+            beds = 2 + (i % 3)
+            session.add(
+                Property(
+                    id=prop_id,
+                    organization_id=organization_id,
+                    title=f"[DEMO] {city} Skyline {prop_type} #{i:02d}",
+                    address=f"{100 + i * 7} Residency Boulevard, Sector {(i % 9) + 1}",
+                    city=city,
+                    state="India",
+                    price=float(round((min_b + max_b) / 2)),
+                    bedrooms=beds,
+                    bathrooms=float(max(2, beds - 0.5)),
+                    square_feet=1150 + i * 165,
+                    property_type=prop_type,
+                    status="sold" if i % 7 == 0 else ("pending" if i % 4 == 0 else "active"),
+                    description=f"DEMO SYNTHETIC PROPERTY LISTING {i:02d} in {city}.",
+                    is_demo=True,
+                    created_at=now - timedelta(days=i % 15),
+                )
+            )
+            created_counts["properties"] += 1
+
+    task_target = min(25, count) if count > 0 else 0
+    for i in range(1, task_target + 1):
+        task_id = _demo_uuid(organization_id, "task", i)
+        if task_id not in existing_task_ids and lead_ids:
+            lead_ref = lead_ids[(i - 1) % len(lead_ids)]
+            city = CITIES[(i - 1) % len(CITIES)]
+            task_status = "completed" if i % 4 == 0 else "pending"
+            session.add(
+                Task(
+                    id=task_id,
+                    organization_id=organization_id,
+                    lead_id=lead_ref,
+                    title=f"[DEMO] Follow-up site visit & proposal ({city})",
+                    description=f"Synthetic demo follow-up task #{i:02d} linked to demo lead.",
+                    due_date=now + timedelta(days=(i % 5) + 1),
+                    status=task_status,
+                    priority=PRIORITIES[(i * 3) % len(PRIORITIES)],
+                    assigned_to_id=actor_id,
+                    is_demo=True,
+                    created_at=now - timedelta(hours=i * 3),
+                    updated_at=now - timedelta(hours=i * 2),
+                )
+            )
+            created_counts["tasks"] += 1
+
     await session.commit()
     return {
         "organization_id": organization_id,
@@ -393,6 +465,15 @@ async def seed_demo_dataset(
                     ApprovalRequest.organization_id == organization_id, ApprovalRequest.is_demo.is_(True)
                 )
             ) or 0,
+            "demo_contacts": await session.scalar(
+                select(func.count(Contact.id)).where(Contact.organization_id == organization_id, Contact.is_demo.is_(True))
+            ) or 0,
+            "demo_properties": await session.scalar(
+                select(func.count(Property.id)).where(Property.organization_id == organization_id, Property.is_demo.is_(True))
+            ) or 0,
+            "demo_tasks": await session.scalar(
+                select(func.count(Task.id)).where(Task.organization_id == organization_id, Task.is_demo.is_(True))
+            ) or 0,
             "demo_audit_events": await session.scalar(
                 select(func.count(AuditEvent.id)).where(
                     AuditEvent.organization_id == organization_id, AuditEvent.is_demo.is_(True)
@@ -413,6 +494,8 @@ async def reset_demo_dataset(session: AsyncSession, organization_id: str) -> Dic
         (ApprovalRequest, "approvals"),
         (WorkflowExecution, "workflows"),
         (Document, "documents"),
+        (Task, "tasks"),
+        (Property, "properties"),
         (Lead, "leads"),
         (Contact, "contacts"),
     ):

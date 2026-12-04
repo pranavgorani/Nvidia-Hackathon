@@ -15,9 +15,12 @@ import {
   human,
   localTime,
   message,
+  type Contact,
   type Lead,
   type LeadView,
   type PagedResponse,
+  type PropertyItem,
+  type TaskItem,
 } from '@/lib/types';
 import { DemoBadge, LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
 
@@ -47,6 +50,13 @@ export default function CRMPage() {
   const [sortBy, setSortBy] = useState('created_at');
   const [sortDir, setSortDir] = useState('desc');
   const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
+  const [sectionTab, setSectionTab] = useState<'leads' | 'contacts' | 'properties' | 'tasks'>('leads');
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [properties, setProperties] = useState<PropertyItem[]>([]);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [secondaryLoading, setSecondaryLoading] = useState(false);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [creatingTask, setCreatingTask] = useState(false);
 
   const [selectedLead, setSelectedLead] = useState<LeadView | null>(null);
   const [newNote, setNewNote] = useState('');
@@ -86,9 +96,71 @@ export default function CRMPage() {
     }
   }, [page, pageSize, statusFilter, priorityFilter, search, demoFilter, sortBy, sortDir]);
 
+  const loadSecondary = useCallback(async () => {
+    try {
+      setSecondaryLoading(true);
+      const [c, p, t] = await Promise.all([
+        api.crm.getContacts(search.trim() || undefined),
+        api.crm.getProperties(),
+        api.crm.getTasks(),
+      ]);
+      setContacts(c);
+      setProperties(p);
+      setTasks(t);
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setSecondaryLoading(false);
+    }
+  }, [search]);
+
   useEffect(() => {
-    loadLeads();
-  }, [loadLeads]);
+    if (sectionTab === 'leads') {
+      loadLeads();
+    } else {
+      void loadSecondary();
+    }
+    const onRefresh = () => {
+      void loadLeads();
+      if (sectionTab !== 'leads') void loadSecondary();
+    };
+    const onSessionChange = () => {
+      setSelectedLead(null);
+    };
+    window.addEventListener('docuflow-data-updated', onRefresh);
+    window.addEventListener('docuflow-session-changed', onSessionChange);
+    return () => {
+      window.removeEventListener('docuflow-data-updated', onRefresh);
+      window.removeEventListener('docuflow-session-changed', onSessionChange);
+    };
+  }, [loadLeads, loadSecondary, sectionTab]);
+
+  async function handleCreateTask(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newTaskTitle.trim()) return;
+    try {
+      setCreatingTask(true);
+      setActionError('');
+      await api.crm.createTask({ title: newTaskTitle.trim(), priority: 'medium' });
+      setNewTaskTitle('');
+      await loadSecondary();
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setCreatingTask(false);
+    }
+  }
+
+  async function handleToggleTask(task: TaskItem) {
+    const nextStatus = task.status === 'completed' ? 'pending' : 'completed';
+    try {
+      setActionError('');
+      await api.crm.updateTaskStatus(task.id, nextStatus);
+      await loadSecondary();
+    } catch (err) {
+      setActionError(message(err));
+    }
+  }
 
   async function selectLead(leadId: string) {
     try {
@@ -192,7 +264,29 @@ export default function CRMPage() {
         </div>
       ) : null}
 
-      <section className="panel filters">
+      <div className="actions">
+        {(
+          [
+            ['leads', 'Leads Pipeline'],
+            ['contacts', 'Contacts'],
+            ['properties', 'Properties'],
+            ['tasks', 'Follow-up Tasks'],
+          ] as const
+        ).map(([tabId, label]) => (
+          <button
+            key={tabId}
+            type="button"
+            className={sectionTab === tabId ? 'primary' : 'secondary'}
+            onClick={() => setSectionTab(tabId)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {sectionTab === 'leads' ? (
+        <>
+          <section className="panel filters">
         <label>
           Search
           <input
@@ -396,6 +490,129 @@ export default function CRMPage() {
               </button>
             </div>
           </div>
+        </section>
+      ) : null}
+        </>
+      ) : null}
+
+      {sectionTab === 'contacts' ? (
+        <section className="panel stack">
+          <div className="section-head">
+            <h2>Contacts Directory ({contacts.length})</h2>
+            <button className="secondary" onClick={() => void loadSecondary()}>
+              <RefreshCw size={14} />
+              Refresh
+            </button>
+          </div>
+          {secondaryLoading ? (
+            <LoadState loading={true} error="" reload={loadSecondary} />
+          ) : contacts.length === 0 ? (
+            <p className="empty">No contacts recorded in this workspace.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Phone</th>
+                    <th>Company</th>
+                    <th>Dataset</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {contacts.map((c) => (
+                    <tr key={c.id}>
+                      <td><strong>{c.first_name} {c.last_name}</strong></td>
+                      <td>{c.email || '—'}</td>
+                      <td className="mono">{c.phone || '—'}</td>
+                      <td>{c.company || '—'}</td>
+                      <td>{c.is_demo ? <DemoBadge /> : <Tag value="real" />}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {sectionTab === 'properties' ? (
+        <section className="panel stack">
+          <div className="section-head">
+            <h2>Property Inventory ({properties.length})</h2>
+            <button className="secondary" onClick={() => void loadSecondary()}>
+              <RefreshCw size={14} />
+              Refresh
+            </button>
+          </div>
+          {secondaryLoading ? (
+            <LoadState loading={true} error="" reload={loadSecondary} />
+          ) : properties.length === 0 ? (
+            <p className="empty">No property inventory records in this workspace.</p>
+          ) : (
+            <div className="data-list">
+              {properties.map((p) => (
+                <div key={p.id} className="data-row">
+                  <div>
+                    <strong>{p.title} {p.is_demo ? <DemoBadge /> : null}</strong>
+                    <small>{p.address} · {p.city} · {p.bedrooms} BHK · {p.square_feet} sq ft</small>
+                  </div>
+                  <div className="actions">
+                    <span className="mono">₹{Math.round(p.price).toLocaleString()}</span>
+                    <Tag value={p.status} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {sectionTab === 'tasks' ? (
+        <section className="panel stack">
+          <div className="section-head">
+            <h2>Follow-up Tasks ({tasks.length})</h2>
+            <button className="secondary" onClick={() => void loadSecondary()}>
+              <RefreshCw size={14} />
+              Refresh
+            </button>
+          </div>
+          <form onSubmit={handleCreateTask} className="actions">
+            <input
+              value={newTaskTitle}
+              onChange={(e) => setNewTaskTitle(e.target.value)}
+              placeholder="Add follow-up task…"
+              style={{ flex: 1, minWidth: 220 }}
+            />
+            <button className="primary" disabled={creatingTask}>
+              <Plus size={14} />
+              {creatingTask ? 'Adding…' : 'Add task'}
+            </button>
+          </form>
+          {secondaryLoading ? (
+            <LoadState loading={true} error="" reload={loadSecondary} />
+          ) : tasks.length === 0 ? (
+            <p className="empty">No follow-up tasks scheduled yet.</p>
+          ) : (
+            <div className="data-list">
+              {tasks.map((t) => (
+                <div key={t.id} className="data-row">
+                  <div>
+                    <strong>{t.title} {t.is_demo ? <DemoBadge /> : null}</strong>
+                    <small>{t.description || 'Follow-up reminder'}</small>
+                  </div>
+                  <div className="actions">
+                    <Tag value={t.priority} />
+                    <Tag value={t.status} />
+                    <button type="button" className="secondary" onClick={() => void handleToggleTask(t)}>
+                      {t.status === 'completed' ? 'Reopen' : 'Complete'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       ) : null}
 
