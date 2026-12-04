@@ -98,3 +98,20 @@ async def test_demo_seed_100_records_idempotency_pagination_and_safe_reset(
     remaining = await client.get("/api/crm/leads/paged?page=1&page_size=25", headers=auth_headers)
     assert remaining.json()["total"] == 1
     assert remaining.json()["items"][0]["id"] == real_lead_id
+
+
+@pytest.mark.asyncio
+async def test_demo_session_endpoint_isolates_tenant(client: AsyncClient):
+    res = await client.post("/api/demo/session")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["user"]["email"] == "judge.demo@example.com"
+    assert body["organizations"][0]["name"] == "DocuFlow Judge Demo"
+    headers = {
+        "Authorization": f"Bearer {body['access_token']}",
+        "X-Organization-Id": body["active_organization_id"],
+    }
+    metrics = await client.get("/api/dashboard/metrics", headers=headers)
+    assert metrics.status_code == 200
+    assert metrics.json()["metrics"]["total_leads"] == 100
+    assert metrics.json()["demo_summary"]["all_demo_records"] is True
