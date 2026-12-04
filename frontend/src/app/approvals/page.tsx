@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
+import { CheckCircle2, Cpu, RefreshCw, XCircle } from 'lucide-react';
 import { api } from '@/lib/api';
-import { human, localTime, message, type Approval } from '@/lib/types';
+import { human, localTime, message, type Approval, type DigitalTwinPreview } from '@/lib/types';
 import { DemoBadge, Json, LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
 
 export default function ApprovalsPage() {
@@ -15,6 +15,8 @@ export default function ApprovalsPage() {
   const [filterStatus, setFilterStatus] = useState('pending');
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [notesById, setNotesById] = useState<Record<string, string>>({});
+  const [twinById, setTwinById] = useState<Record<string, DigitalTwinPreview>>({});
+  const [simulatingId, setSimulatingId] = useState<string | null>(null);
 
   const loadApprovals = useCallback(async () => {
     try {
@@ -37,6 +39,22 @@ export default function ApprovalsPage() {
     window.addEventListener('docuflow-data-updated', onRefresh);
     return () => window.removeEventListener('docuflow-data-updated', onRefresh);
   }, [loadApprovals]);
+
+  async function handleSimulateTwin(appr: Approval) {
+    try {
+      setSimulatingId(appr.id);
+      setActionError('');
+      const preview = await api.intelligence.previewDigitalTwin({
+        approval_id: appr.id,
+        workflow_id: appr.workflow_id,
+      });
+      setTwinById((prev) => ({ ...prev, [appr.id]: preview }));
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setSimulatingId(null);
+    }
+  }
 
   async function handleDecide(id: string, decision: 'approve' | 'reject') {
     try {
@@ -93,8 +111,15 @@ export default function ApprovalsPage() {
           <div className="stack">
             {approvals.map((appr) => {
               const isPending = appr.status === 'pending';
+              const twin = twinById[appr.id];
+              const accentBorder =
+                appr.status === 'completed'
+                  ? 'var(--success)'
+                  : appr.status === 'rejected'
+                  ? 'var(--error)'
+                  : 'var(--warning)';
               return (
-                <section key={appr.id} className="panel stack">
+                <section key={appr.id} className="panel stack" style={{ borderLeft: `4px solid ${accentBorder}` }}>
                   <div className="section-head">
                     <div className="actions">
                       <Tag value={appr.status} />
@@ -124,6 +149,37 @@ export default function ApprovalsPage() {
                   </div>
 
                   <Json value={appr.proposed_payload_json} />
+
+                  <div className="actions">
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={simulatingId === appr.id}
+                      onClick={() => handleSimulateTwin(appr)}
+                    >
+                      <Cpu size={14} />
+                      {simulatingId === appr.id ? 'Simulating Digital Twin…' : 'Preview Before & After (Digital Twin)'}
+                    </button>
+                  </div>
+
+                  {twin ? (
+                    <div className="panel panel-sage stack" style={{ padding: 14 }}>
+                      <div className="section-head">
+                        <strong>Digital Twin Impact Comparison</strong>
+                        <span className="tag ai">mutated: {String(twin.mutated)}</span>
+                      </div>
+                      <div className="grid-two">
+                        <div>
+                          <small className="muted">Before State</small>
+                          <Json value={twin.before_record || { note: 'No matching lead in CRM' }} />
+                        </div>
+                        <div>
+                          <small className="muted">Projected After State</small>
+                          <Json value={twin.projected_after_record} />
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
 
                   {appr.approver_notes ? (
                     <p className="muted">Reviewer notes: {appr.approver_notes}</p>

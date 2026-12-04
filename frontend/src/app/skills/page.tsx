@@ -1,19 +1,50 @@
 "use client";
 
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, RefreshCw, ShieldCheck, Wrench } from 'lucide-react';
+import { ArrowRight, Cpu, RefreshCw, ShieldCheck, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useResource } from '@/lib/useResource';
+import { message, type ModelCatalogResponse, type Provider } from '@/lib/types';
 import { LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
 
 export default function SkillsPage() {
   const { data: skills, error, loading, reload } = useResource(api.skills.list);
+  const [catalog, setCatalog] = useState<ModelCatalogResponse | null>(null);
+  const [probed, setProbed] = useState<Provider | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [arenaError, setArenaError] = useState('');
+
+  const loadModels = useCallback(async () => {
+    try {
+      setCatalog(await api.intelligence.getModels());
+    } catch {
+      // ignore initial optional error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadModels();
+  }, [loadModels]);
+
+  async function probeActive() {
+    try {
+      setProbing(true);
+      setArenaError('');
+      setProbed(await api.dashboard.checkProvider());
+      await loadModels();
+    } catch (err) {
+      setArenaError(message(err));
+    } finally {
+      setProbing(false);
+    }
+  }
 
   return (
     <div className="stack">
       <PageTitle
         title="Skills Registry"
-        description="Runnable agent capabilities enforced by server-side tool allowlists and human approval policies."
+        description="Runnable agent capabilities enforced by server-side tool allowlists alongside NVIDIA, Nebius, and Gemini model intelligence."
       >
         <button className="secondary" onClick={reload} disabled={loading}>
           <RefreshCw size={14} />
@@ -73,6 +104,59 @@ export default function SkillsPage() {
           </div>
         )
       ) : null}
+
+      {/* NVIDIA Model Intelligence Arena */}
+      <section className="panel panel-sage stack">
+        <div className="section-head">
+          <div>
+            <h2>NVIDIA Model Intelligence Arena</h2>
+            <small className="muted">
+              Verified configuration & connectivity status across NVIDIA NIM, Nebius Token Factory, Google Gemini, and
+              deterministic adapters. Unconfigured credentials are never fabricated as connected.
+            </small>
+          </div>
+          <button type="button" className="primary" onClick={() => void probeActive()} disabled={probing}>
+            <Cpu size={14} />
+            {probing ? 'Probing active adapter…' : 'Run live connectivity check'}
+          </button>
+        </div>
+
+        {arenaError ? <div className="error">{arenaError}</div> : null}
+
+        {probed ? (
+          <div className="banner banner-demo">
+            <strong>Active probe result ({probed.name}):</strong> status={probed.status} · verified=
+            {String(probed.verified)} {probed.error ? `· ${probed.error}` : ''}
+          </div>
+        ) : null}
+
+        {catalog ? (
+          <div className="grid-two">
+            {catalog.providers.map((item) => (
+              <div key={item.id} className="panel stack" style={{ padding: 16 }}>
+                <div className="section-head">
+                  <strong>{item.label}</strong>
+                  <div className="actions">
+                    {item.active ? <span className="tag ai">Active Adapter</span> : null}
+                    <Tag value={item.configured ? 'completed' : 'unconfigured'} />
+                  </div>
+                </div>
+                <div className="data-list">
+                  <div className="data-row">
+                    <span>Configured model</span>
+                    <span className="mono break">{item.model || 'Not configured'}</span>
+                  </div>
+                  <div className="data-row">
+                    <span>Endpoint</span>
+                    <span className="mono break">{item.base_url}</span>
+                  </div>
+                </div>
+                <small className="muted">{item.notes}</small>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </section>
     </div>
   );
 }

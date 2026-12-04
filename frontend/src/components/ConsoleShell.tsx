@@ -14,8 +14,12 @@ import {
   signOutToGuest,
 } from '@/lib/api';
 import type { Profile, ReadinessStatus, SessionMode } from '@/lib/types';
+import { usePreferences } from '@/lib/preferences';
 import Sidebar from './Sidebar';
 import Header from './Header';
+import CommandPalette from './CommandPalette';
+import CopilotDrawer from './CopilotDrawer';
+import VoiceCommander from './VoiceCommander';
 
 const FALLBACK_PROFILE: Profile = {
   user: { full_name: 'Guest Operator', email: 'guest@docuflow.local' },
@@ -57,11 +61,17 @@ export function useSession(): SessionContextValue {
 }
 
 export default function ConsoleShell({ children }: { children: React.ReactNode }) {
+  const { sidebarCollapsed } = usePreferences();
   const [profile, setProfile] = useState<Profile>(FALLBACK_PROFILE);
   const [mode, setMode] = useState<SessionMode>('initializing');
   const [readiness, setReadiness] = useState<ReadinessStatus | null>(null);
   const [sandboxReason, setSandboxReason] = useState('');
   const [retrying, setRetrying] = useState(false);
+  const [pendingApprovals, setPendingApprovals] = useState(0);
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
 
   const menu = useRef<HTMLDialogElement>(null);
 
@@ -80,6 +90,10 @@ export default function ConsoleShell({ children }: { children: React.ReactNode }
         setMode('authenticated');
         setSandboxReason('');
       }
+      api.approvals
+        .list('pending')
+        .then((rows) => setPendingApprovals(rows.length))
+        .catch(() => {});
     } catch {
       setMode('sandbox');
       setSandboxReason('Session initialization fell back to local browser sandbox.');
@@ -132,10 +146,29 @@ export default function ConsoleShell({ children }: { children: React.ReactNode }
       menu.current?.close();
       void syncSession();
     };
+    const handleDataUpdated = () => {
+      api.approvals
+        .list('pending')
+        .then((rows) => setPendingApprovals(rows.length))
+        .catch(() => {});
+    };
+    const handleKeys = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setCopilotOpen((v) => !v);
+      }
+    };
 
     window.addEventListener('docuflow-session-changed', handleSessionChange);
+    window.addEventListener('docuflow-data-updated', handleDataUpdated);
+    window.addEventListener('keydown', handleKeys);
     return () => {
       window.removeEventListener('docuflow-session-changed', handleSessionChange);
+      window.removeEventListener('docuflow-data-updated', handleDataUpdated);
+      window.removeEventListener('keydown', handleKeys);
     };
   }, [syncSession]);
 
@@ -156,7 +189,7 @@ export default function ConsoleShell({ children }: { children: React.ReactNode }
           <a className="skip" href="#content">
             Skip to content
           </a>
-          <aside className="desktop-sidebar">
+          <aside className={`desktop-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
             <Sidebar />
           </aside>
           <dialog ref={menu} className="nav-dialog" aria-label="Navigation">
@@ -169,15 +202,20 @@ export default function ConsoleShell({ children }: { children: React.ReactNode }
             <Header
               profile={profile}
               mode={mode}
+              readiness={readiness}
+              pendingApprovalsCount={pendingApprovals}
               openMenu={() => menu.current?.showModal()}
               onResetGuest={resetToFreshGuest}
+              onOpenCommandPalette={() => setPaletteOpen(true)}
+              onOpenCopilot={() => setCopilotOpen(true)}
+              onOpenVoice={() => setVoiceOpen(true)}
             />
             {mode === 'sandbox' ? (
               <div className="sandbox-strip" role="status">
                 <div className="actions">
                   <ShieldAlert size={15} />
                   <strong>LOCAL SANDBOX MODE</strong>
-                  <span className="muted">
+                  <span>
                     {sandboxReason || 'Backend database unavailable — running deterministic browser workspace.'}
                   </span>
                 </div>
@@ -196,6 +234,9 @@ export default function ConsoleShell({ children }: { children: React.ReactNode }
               {children}
             </main>
           </div>
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+          <CopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
+          <VoiceCommander open={voiceOpen} onClose={() => setVoiceOpen(false)} />
         </div>
       </ProfileContext.Provider>
     </SessionContext.Provider>

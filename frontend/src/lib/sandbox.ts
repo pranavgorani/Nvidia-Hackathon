@@ -1,20 +1,26 @@
 import type {
+  AnalyticsQueryResult,
   Approval,
   AuditEvent,
   Contact,
+  CopilotResponse,
   Dashboard,
   DemoStatus,
+  DigitalTwinPreview,
   DocumentRow,
   Extraction,
   Fields,
+  KnowledgeGraph,
   Lead,
   LeadView,
+  ModelCatalogResponse,
   PagedResponse,
   Profile,
   PropertyItem,
   Provider,
   Receipt,
   ReceiptVerification,
+  SecurityTelemetry,
   Skill,
   Step,
   TaskItem,
@@ -1178,6 +1184,274 @@ export const sandboxApi = {
       state.auditEvents = state.auditEvents.filter((e) => !e.is_demo);
       saveState(state);
       return { status: 'reset' };
+    },
+  },
+  intelligence: {
+    getGraph: async (limit = 24): Promise<KnowledgeGraph> => {
+      const state = loadState();
+      const cap = Math.max(5, Math.min(limit, 40));
+      const docs = state.documents.slice(0, cap);
+      const wfs = state.workflows.slice(0, cap);
+      const apprs = state.approvals.slice(0, cap);
+      const leads = state.leads.slice(0, cap);
+      const nodes: KnowledgeGraph['nodes'] = [];
+      const edges: KnowledgeGraph['edges'] = [];
+      const ids = new Set<string>();
+      const pushNode = (n: KnowledgeGraph['nodes'][number]) => {
+        if (!ids.has(n.id)) {
+          ids.add(n.id);
+          nodes.push(n);
+        }
+      };
+      for (const d of docs) {
+        pushNode({
+          id: `doc:${d.id}`,
+          kind: 'document',
+          label: d.original_name,
+          status: d.processing_status,
+          is_demo: Boolean(d.is_demo),
+          meta: { record_id: d.id, mime_type: d.mime_type },
+        });
+      }
+      for (const w of wfs) {
+        pushNode({
+          id: `wf:${w.id}`,
+          kind: 'workflow',
+          label: `${w.skill_id} (${w.id.slice(0, 8)})`,
+          status: w.status,
+          is_demo: Boolean(w.is_demo),
+          meta: { record_id: w.id, instruction: w.initial_instruction },
+        });
+        const docRef = (w.context_data_json || {}).document_id;
+        if (typeof docRef === 'string' && ids.has(`doc:${docRef}`)) {
+          edges.push({ source: `doc:${docRef}`, target: `wf:${w.id}`, label: 'triggered_workflow' });
+        }
+      }
+      for (const l of leads) {
+        pushNode({
+          id: `lead:${l.id}`,
+          kind: 'lead',
+          label: l.contact_name,
+          status: l.status,
+          is_demo: Boolean(l.is_demo),
+          meta: { record_id: l.id, location: l.preferred_location, budget: l.budget_range, priority: l.priority },
+        });
+      }
+      for (const a of apprs) {
+        pushNode({
+          id: `appr:${a.id}`,
+          kind: 'approval',
+          label: `${a.proposed_action} (${a.status})`,
+          status: a.status,
+          is_demo: Boolean(a.is_demo),
+          meta: { record_id: a.id, risk: a.risk_category, payload_hash: a.payload_hash },
+        });
+        if (ids.has(`wf:${a.workflow_id}`)) {
+          edges.push({ source: `wf:${a.workflow_id}`, target: `appr:${a.id}`, label: 'requested_approval' });
+        }
+        if (a.target_resource_id && ids.has(`lead:${a.target_resource_id}`)) {
+          edges.push({ source: `appr:${a.id}`, target: `lead:${a.target_resource_id}`, label: 'executed_lead' });
+        }
+      }
+      return {
+        nodes,
+        edges,
+        summary: {
+          documents: docs.length,
+          workflows: wfs.length,
+          approvals: apprs.length,
+          leads: leads.length,
+          edge_count: edges.length,
+        },
+      };
+    },
+    queryAnalytics: async (question: string): Promise<AnalyticsQueryResult> => {
+      const state = loadState();
+      const q = question.toLowerCase();
+      if (q.includes('approval') || (q.includes('pending') && !q.includes('lead'))) {
+        const pending = state.approvals.filter((a) => a.status === 'pending');
+        return {
+          intent: 'pending_approvals',
+          data_source: 'approval_requests (browser sandbox)',
+          numeric_result: pending.length,
+          answer: `${pending.length} approval requests are currently pending human authorization.`,
+          series: pending.slice(0, 10).map((a) => ({ label: a.proposed_action, value: 1, status: a.status, id: a.id })),
+        };
+      }
+      if (q.includes('fail') && q.includes('doc')) {
+        const docs = state.documents.filter((d) => ['failed', 'review_required'].includes(d.processing_status));
+        return {
+          intent: 'documents_needing_attention',
+          data_source: 'documents (browser sandbox)',
+          numeric_result: docs.length,
+          answer: `Found ${docs.length} documents requiring review or marked failed.`,
+          series: docs.slice(0, 10).map((d) => ({ label: d.original_name, value: 1, status: d.processing_status, id: d.id })),
+        };
+      }
+      if (q.includes('workflow')) {
+        const counts: Record<string, number> = {};
+        for (const w of state.workflows) counts[w.status] = (counts[w.status] || 0) + 1;
+        const target = q.includes('fail') ? 'failed' : q.includes('complet') ? 'completed' : null;
+        const val = target ? counts[target] || 0 : state.workflows.length;
+        return {
+          intent: 'workflow_status_breakdown',
+          data_source: 'workflow_executions (browser sandbox)',
+          numeric_result: val,
+          answer: `${val} workflow executions matched (${target || 'all statuses'}).`,
+          series: Object.entries(counts).map(([label, value]) => ({ label, value })),
+        };
+      }
+      if (q.includes('lakh') || q.includes('budget') || q.includes('50')) {
+        const m = q.match(/(\d+)\s*lakh/);
+        const threshold = m ? Number(m[1]) * 100_000 : 5_000_000;
+        const matched = state.leads.filter((l) => (l.max_budget || l.min_budget || 0) >= threshold);
+        return {
+          intent: 'high_budget_leads',
+          data_source: 'crm_leads (browser sandbox)',
+          numeric_result: matched.length,
+          answer: `Found ${matched.length} CRM leads with budget at or above ₹${threshold.toLocaleString()}.`,
+          series: matched.slice(0, 10).map((l) => ({
+            label: l.contact_name,
+            value: l.max_budget || l.min_budget || 0,
+            status: l.status,
+            id: l.id,
+          })),
+        };
+      }
+      const counts: Record<string, number> = {};
+      for (const l of state.leads) counts[l.status] = (counts[l.status] || 0) + 1;
+      return {
+        intent: 'lead_pipeline_summary',
+        data_source: 'crm_leads (browser sandbox)',
+        numeric_result: state.leads.length,
+        answer: `Total ${state.leads.length} CRM leads across ${Object.keys(counts).length} pipeline stages.`,
+        series: Object.entries(counts).map(([label, value]) => ({ label, value })),
+      };
+    },
+    previewDigitalTwin: async (params: {
+      approval_id?: string;
+      workflow_id?: string;
+      proposed_payload?: Fields;
+    }): Promise<DigitalTwinPreview> => {
+      const state = loadState();
+      const appr = params.approval_id
+        ? state.approvals.find((a) => a.id === params.approval_id)
+        : params.workflow_id
+        ? state.approvals.find((a) => a.workflow_id === params.workflow_id)
+        : undefined;
+      const payload = appr?.proposed_payload_json || params.proposed_payload || {};
+      const email = String(payload.email || '').trim().toLowerCase();
+      const name = String(payload.contact_name || payload.customer_name || '').trim();
+      const matches = state.leads
+        .filter((l) => (email && (l.email || '').toLowerCase() === email) || (name && l.contact_name.toLowerCase() === name.toLowerCase()))
+        .slice(0, 5)
+        .map((m) => ({
+          id: m.id,
+          contact_name: m.contact_name,
+          email: m.email,
+          status: m.status,
+          reason: 'Matching email or name in sandbox CRM',
+        }));
+      return {
+        simulated: true,
+        mutated: false,
+        approval_id: appr?.id || null,
+        approval_status: appr?.status || 'preview_only',
+        payload_hash: appr?.payload_hash || null,
+        before_record: matches[0] || null,
+        projected_after_record: {
+          operation: appr?.proposed_action || 'create_lead',
+          contact_name: name || 'Unnamed Lead',
+          email: payload.email || null,
+          phone: payload.phone || null,
+          preferred_location: payload.preferred_location || null,
+          property_type: payload.property_type || null,
+          budget_range: payload.budget_range || payload.budget || null,
+          status: matches[0]?.status || 'new',
+          priority: payload.priority || 'high',
+        },
+        duplicate_conflicts: matches,
+        policy_checks: [
+          { rule: 'REQUIRE_APPROVAL_FOR_WRITES', passed: true, note: 'Human approval gate active before CRM mutation.' },
+          { rule: 'CONTACT_COMPLETENESS', passed: Boolean(email || payload.phone), note: email || payload.phone ? 'Reachable contact present.' : 'Missing email/phone.' },
+          { rule: 'DUPLICATE_COLLISION_CHECK', passed: matches.length === 0, note: matches.length === 0 ? 'No duplicate conflicts.' : `${matches.length} potential duplicate(s).` },
+        ],
+        expected_downstream_tasks: [
+          'Record SHA-256 Proof-of-Execution receipt',
+          'Append AuditEvent entry',
+        ],
+      };
+    },
+    getSecurityEvents: async (): Promise<SecurityTelemetry> => {
+      const state = loadState();
+      const events = state.auditEvents
+        .filter((e) => e.outcome === 'failure' || ['approval_rejected', 'tamper_detected', 'workflow_cancelled'].includes(e.action_type))
+        .slice(0, 30);
+      return {
+        total_security_events: events.length,
+        events: events.map((e) => ({
+          id: e.id,
+          action_type: e.action_type,
+          tool_name: e.tool_name,
+          outcome: e.outcome,
+          workflow_id: e.workflow_id,
+          timestamp: e.timestamp,
+          details: e.details_json,
+        })),
+        document_risk_detections: [],
+      };
+    },
+    getModels: async (): Promise<ModelCatalogResponse> => ({
+      active_provider: sandboxProvider,
+      providers: [
+        {
+          id: 'nvidia_nim',
+          label: 'NVIDIA NIM',
+          configured: false,
+          model: null,
+          active: false,
+          base_url: 'https://integrate.api.nvidia.com/v1',
+          notes: 'Unavailable in local browser sandbox mode (requires backend server credentials).',
+        },
+        {
+          id: 'nebius',
+          label: 'Nebius Token Factory',
+          configured: false,
+          model: null,
+          active: false,
+          base_url: 'https://api.tokenfactory.nebius.com/v1',
+          notes: 'Unavailable in local browser sandbox mode.',
+        },
+        {
+          id: 'google_gemini',
+          label: 'Google Gemini API',
+          configured: false,
+          model: null,
+          active: false,
+          base_url: 'https://generativelanguage.googleapis.com',
+          notes: 'Unavailable in local browser sandbox mode.',
+        },
+        {
+          id: 'sandbox_deterministic',
+          label: 'Local Sandbox Engine',
+          configured: true,
+          model: 'browser-rule-engine-v1',
+          active: true,
+          base_url: 'browser://local-sandbox',
+          notes: 'Deterministic in-browser workflow & extraction engine.',
+        },
+      ],
+    }),
+    askCopilot: async (params: { prompt: string; current_route: string }): Promise<CopilotResponse> => {
+      const state = loadState();
+      const pending = state.approvals.filter((a) => a.status === 'pending').length;
+      return {
+        answer: `Browser Sandbox summary for ${params.current_route}: ${state.leads.length} leads, ${state.documents.length} documents, ${pending} pending approvals. All actions remain inside your local browser session until the live backend connects.`,
+        used_live_model: false,
+        provider: sandboxProvider,
+        citations: [],
+        generated_at: new Date().toISOString(),
+      };
     },
   },
 };

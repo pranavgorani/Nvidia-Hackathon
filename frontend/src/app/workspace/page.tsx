@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
   Download,
   FileText,
   Play,
@@ -17,6 +18,7 @@ import {
   human,
   localTime,
   message,
+  type DigitalTwinPreview,
   type DocumentRow,
   type Receipt,
   type ReceiptVerification,
@@ -24,6 +26,7 @@ import {
   type WorkflowView,
 } from '@/lib/types';
 import { DemoBadge, Json, LoadState, PageTitle, Tag } from '@/components/ConsoleUI';
+import { DynamicWorkflowUniverse } from '@/components/three/DynamicThree';
 
 export default function AgentWorkspacePage() {
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
@@ -43,6 +46,8 @@ export default function AgentWorkspacePage() {
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [verification, setVerification] = useState<ReceiptVerification | null>(null);
   const [verifyingReceipt, setVerifyingReceipt] = useState(false);
+  const [twinPreview, setTwinPreview] = useState<DigitalTwinPreview | null>(null);
+  const [simulatingTwin, setSimulatingTwin] = useState(false);
 
   const loadWorkflowDetail = useCallback(async (workflowId: string) => {
     if (!workflowId) return;
@@ -50,6 +55,7 @@ export default function AgentWorkspacePage() {
       const detail = await api.agent.getWorkflow(workflowId);
       setWorkflowView(detail);
       setVerification(null);
+      setTwinPreview(null);
       if (detail.receipt_available) {
         const rec = await api.agent.getReceipt(workflowId).catch(() => null);
         setReceipt(rec);
@@ -154,6 +160,23 @@ export default function AgentWorkspacePage() {
       setActionError(message(err));
     } finally {
       setCancelling(false);
+    }
+  }
+
+  async function handleSimulateTwin() {
+    if (!workflowView?.approval) return;
+    try {
+      setSimulatingTwin(true);
+      setActionError('');
+      const preview = await api.intelligence.previewDigitalTwin({
+        approval_id: workflowView.approval.id,
+        workflow_id: workflowView.workflow.id,
+      });
+      setTwinPreview(preview);
+    } catch (err) {
+      setActionError(message(err));
+    } finally {
+      setSimulatingTwin(false);
     }
   }
 
@@ -302,14 +325,19 @@ export default function AgentWorkspacePage() {
         {/* CENTER PANEL: Execution Graph & Steps */}
         <section className="panel stack">
           <div className="section-head">
-            <h2>Execution Timeline</h2>
-            {wf ? (
-              <div className="actions">
-                {wf.is_demo ? <DemoBadge /> : null}
-                <Tag value={wf.status} />
-              </div>
-            ) : null}
-          </div>
+          <h2>Execution Timeline</h2>
+          {wf ? (
+            <div className="actions">
+              {wf.is_demo ? <DemoBadge /> : null}
+              <Tag value={wf.status} />
+            </div>
+          ) : null}
+        </div>
+
+        <DynamicWorkflowUniverse
+          workflowStatus={wf?.status || 'idle'}
+          providerName={providerIdentity.name || 'unconfigured'}
+        />
 
           {!wf ? (
             <p className="empty">
@@ -446,6 +474,48 @@ export default function AgentWorkspacePage() {
                 </div>
               </div>
               <Json value={approval.proposed_payload_json} />
+
+              <div className="actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={handleSimulateTwin}
+                  disabled={simulatingTwin}
+                >
+                  <Cpu size={14} />
+                  {simulatingTwin ? 'Simulating Digital Twin…' : 'Simulate Digital Twin'}
+                </button>
+              </div>
+
+              {twinPreview ? (
+                <div className="panel panel-sage stack" style={{ padding: 14 }}>
+                  <div className="section-head">
+                    <strong>Digital Twin Impact Preview (Non-Mutating)</strong>
+                    <span className="tag ai">mutated: {String(twinPreview.mutated)}</span>
+                  </div>
+                  <div className="grid-two">
+                    <div>
+                      <small className="muted">Before (Existing Match)</small>
+                      <Json value={twinPreview.before_record || { note: 'No existing lead conflict found' }} />
+                    </div>
+                    <div>
+                      <small className="muted">Projected After Record</small>
+                      <Json value={twinPreview.projected_after_record} />
+                    </div>
+                  </div>
+                  <div className="data-list">
+                    {twinPreview.policy_checks.map((chk) => (
+                      <div key={chk.rule} className="data-row">
+                        <div>
+                          <strong className="mono">{chk.rule}</strong>
+                          <small>{chk.note}</small>
+                        </div>
+                        <Tag value={chk.passed ? 'approved' : 'pending'} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
 
               {approval.status === 'pending' && !approval.is_demo ? (
                 <div className="stack">

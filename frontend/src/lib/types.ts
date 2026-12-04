@@ -237,6 +237,96 @@ export interface DemoStatus {
   demo_tasks?: number;
 }
 
+export interface KnowledgeGraphNode {
+  id: string;
+  kind: 'document' | 'workflow' | 'approval' | 'lead' | string;
+  label: string;
+  status: string;
+  is_demo: boolean;
+  meta: Fields;
+}
+
+export interface KnowledgeGraphEdge {
+  source: string;
+  target: string;
+  label: string;
+}
+
+export interface KnowledgeGraph {
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+  summary: {
+    documents: number;
+    workflows: number;
+    approvals: number;
+    leads: number;
+    edge_count: number;
+  };
+}
+
+export interface AnalyticsQueryResult {
+  intent: string;
+  data_source: string;
+  numeric_result: number;
+  answer: string;
+  series: { label: string; value: number; status?: string; id?: string }[];
+}
+
+export interface DigitalTwinPreview {
+  simulated: boolean;
+  mutated: boolean;
+  approval_id?: string | null;
+  approval_status: string;
+  payload_hash?: string | null;
+  before_record: Fields | null;
+  projected_after_record: Fields;
+  duplicate_conflicts: { id: string; contact_name: string; email?: string; status: string; reason: string }[];
+  policy_checks: { rule: string; passed: boolean; note: string }[];
+  expected_downstream_tasks: string[];
+}
+
+export interface SecurityTelemetry {
+  total_security_events: number;
+  events: {
+    id: string;
+    action_type: string;
+    tool_name?: string;
+    outcome: string;
+    workflow_id?: string;
+    timestamp: string;
+    details?: Fields;
+  }[];
+  document_risk_detections: {
+    document_id: string;
+    extraction_id: string;
+    flags: string[];
+    created_at: string;
+  }[];
+}
+
+export interface ModelCatalogItem {
+  id: string;
+  label: string;
+  configured: boolean;
+  model: string | null;
+  active: boolean;
+  base_url: string;
+  notes: string;
+}
+
+export interface ModelCatalogResponse {
+  active_provider: Provider;
+  providers: ModelCatalogItem[];
+}
+
+export interface CopilotResponse {
+  answer: string;
+  used_live_model: boolean;
+  provider: Provider;
+  citations: { type: string; id: string; label: string }[];
+  generated_at: string;
+}
+
 export type Extraction = { id: string; review_status: string; field_metadata_json?: Fields } & Fields;
 
 export function human(value: string) {

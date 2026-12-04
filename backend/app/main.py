@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api import agent, approvals, audit, auth, crm, dashboard, demo, documents, skills
+from app.api import agent, approvals, audit, auth, crm, dashboard, demo, documents, intelligence, skills
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, check_database_readiness, engine
 from app.db.init_db import init_models, seed_data
@@ -119,6 +119,7 @@ app.include_router(skills.router)
 app.include_router(audit.router)
 app.include_router(dashboard.router)
 app.include_router(demo.router)
+app.include_router(intelligence.router)
 
 
 def _health_payload():
