@@ -66,7 +66,7 @@ export default function NeuralCore({
     const dprCap = quality3d === 'ultra' ? 2 : 1.5;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     renderer.setSize(container.clientWidth || 380, container.clientHeight || 260);
-    container.innerHTML = '';
+    container.replaceChildren();
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();

@@ -1,14 +1,22 @@
 import os
 import secrets
-import tempfile
 from pathlib import Path
 from typing import List, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND = Path(__file__).resolve().parents[2]
-DEV_SECRET_FILE = Path(tempfile.gettempdir()) / "docuflow_dev_secret.key"
+DEV_SECRET_FILE = Path.home() / ".docuflow_dev_secret.key"
+_PLACEHOLDER_PREFIXES = (
+    "change_this",
+    "docuflow_super_secret",
+    "replace_me",
+    "your-secret",
+    "your_secret",
+    "example",
+)
 
 
 def _local_dev_secret() -> str:
@@ -18,7 +26,11 @@ def _local_dev_secret() -> str:
             if len(existing) >= 32:
                 return existing
         generated = secrets.token_urlsafe(48)
-        DEV_SECRET_FILE.write_text(generated, encoding="utf-8")
+        fd = os.open(str(DEV_SECRET_FILE), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, generated.encode("utf-8"))
+        finally:
+            os.close(fd)
         return generated
     except OSError:
         return secrets.token_urlsafe(48)
@@ -64,16 +76,31 @@ class Settings(BaseSettings):
 
     @property
     def is_production_runtime(self) -> bool:
-        return self.APP_ENV == "production" or os.getenv("VERCEL_ENV") == "production"
+        return (
+            self.APP_ENV == "production"
+            or os.getenv("VERCEL_ENV") == "production"
+            or os.getenv("ENVIRONMENT", "").strip().lower() == "production"
+        )
 
     @property
     def is_serverless_runtime(self) -> bool:
         return os.getenv("VERCEL") == "1" or bool(os.getenv("VERCEL_ENV"))
 
     @property
+    def is_test_runtime(self) -> bool:
+        return self.APP_ENV == "test" and not self.is_production_runtime
+
+    @property
     def has_valid_secret_key(self) -> bool:
         key = (self.APP_SECRET_KEY or "").strip()
-        return len(key) >= 32 and not key.startswith(("change_this", "docuflow_super_secret"))
+        if len(key) < 32:
+            return False
+        if key.lower().startswith(_PLACEHOLDER_PREFIXES):
+            return False
+        # Reject trivial low-entropy secrets (e.g., repeated single character)
+        if len(set(key)) < 8:
+            return False
+        return True
 
     def production_config_issues(self) -> List[str]:
         issues: List[str] = []
@@ -84,19 +111,29 @@ class Settings(BaseSettings):
         db_url = (self.DATABASE_URL or "").strip().lower()
         if not db_url or db_url.startswith("sqlite"):
             issues.append("Production requires a managed PostgreSQL DATABASE_URL (SQLite is not supported in production).")
+        origins = self.cors_origins
+        if any(origin == "*" for origin in origins):
+            issues.append("ALLOWED_ORIGINS cannot contain wildcard '*' in production.")
+        for origin in origins:
+            if origin == "*":
+                continue
+            parsed = urlsplit(origin)
+            if parsed.scheme != "https" or not parsed.hostname or parsed.path not in ("", "/"):
+                issues.append("ALLOWED_ORIGINS must use valid https:// origins in production.")
+                break
         return issues
 
     @model_validator(mode="after")
     def validate_environment(self):
         if not self.REQUIRE_APPROVAL_FOR_WRITES:
             raise ValueError("REQUIRE_APPROVAL_FOR_WRITES must be enabled.")
-        if not self.is_production_runtime and not self.has_valid_secret_key:
+        if not self.is_production_runtime and not self.is_serverless_runtime and not self.has_valid_secret_key:
             self.APP_SECRET_KEY = _local_dev_secret()
         return self
 
     @property
     def cors_origins(self) -> List[str]:
-        return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
+        return [origin.strip().rstrip("/") for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
 
 
 settings = Settings()

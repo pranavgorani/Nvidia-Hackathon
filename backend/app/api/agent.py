@@ -1,32 +1,36 @@
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, func
 
 from app.core.database import get_db
-from app.core.deps import get_current_member, CurrentMemberContext
+from app.core.deps import CurrentMemberContext, get_current_member, require_role
+from app.core.rate_limit import ai_rate_limiter
 from app.core.security import compute_payload_hash
 from app.db.models import ApprovalRequest, AuditEvent, ExecutionReceipt, Lead, WorkflowExecution, WorkflowStep
 from app.agent.orchestrator import agent_orchestrator
 from app.services.audit import audit_service
 
 router = APIRouter(prefix="/api/agent", tags=["Agent Orchestration"])
+write_member = require_role(["owner", "admin", "manager", "agent"])
 
 
 class AgentRunRequest(BaseModel):
-    instruction: str
-    skill_id: Optional[str] = "property_intake_agent"
-    document_id: Optional[str] = None
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    instruction: str = Field(min_length=1, max_length=4000)
+    skill_id: Optional[str] = Field(default="property_intake_agent", max_length=100)
+    document_id: Optional[str] = Field(default=None, max_length=64)
     context_data: Optional[Dict[str, Any]] = None
 
 
 @router.post("/run")
 async def run_agent(
     req: AgentRunRequest,
-    member: CurrentMemberContext = Depends(get_current_member),
+    member: CurrentMemberContext = Depends(write_member),
     db: AsyncSession = Depends(get_db)
 ):
+    ai_rate_limiter.check(f"agent_run:{member.organization_id}")
     try:
         result = await agent_orchestrator.run_workflow(
             organization_id=member.organization_id,
@@ -107,7 +111,7 @@ async def get_workflow(
 @router.post("/workflows/{workflow_id}/cancel")
 async def cancel_workflow(
     workflow_id: str,
-    member: CurrentMemberContext = Depends(get_current_member),
+    member: CurrentMemberContext = Depends(write_member),
     db: AsyncSession = Depends(get_db)
 ):
     workflow = await db.scalar(

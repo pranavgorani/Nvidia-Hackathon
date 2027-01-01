@@ -1,5 +1,6 @@
 import hashlib
 import json
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -10,6 +11,8 @@ from jose import JWTError, jwt
 from app.core.config import settings
 
 ALGORITHM = "HS256"
+TOKEN_ISSUER = "docuflow-ai-agent-os"
+_DUMMY_BCRYPT_HASH = bcrypt.hashpw(b"docuflow-timing-guard-placeholder", bcrypt.gensalt(rounds=12)).decode("utf-8")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -24,6 +27,11 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
+def verify_dummy_password(plain_password: str) -> None:
+    """Runs bcrypt against a precomputed dummy hash to equalize login timing."""
+    verify_password(plain_password or "x", _DUMMY_BCRYPT_HASH)
+
+
 def get_password_hash(password: str) -> str:
     password_bytes = password.encode("utf-8")
     if len(password_bytes) > 72:
@@ -33,30 +41,44 @@ def get_password_hash(password: str) -> str:
 
 
 def _require_signing_key() -> str:
-    if settings.is_production_runtime and not settings.has_valid_secret_key:
+    if (settings.is_production_runtime or settings.is_serverless_runtime) and not settings.has_valid_secret_key:
         raise HTTPException(
             status_code=503,
-            detail="Authentication service is not configured for production (APP_SECRET_KEY missing).",
+            detail="Authentication service is not configured (APP_SECRET_KEY missing or invalid).",
+        )
+    if not settings.APP_SECRET_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication service is not configured.",
         )
     return settings.APP_SECRET_KEY
 
 
 def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+    now = datetime.now(timezone.utc)
     to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
-    else:
-        expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
+    expire = now + (expires_delta if expires_delta else timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+    to_encode.update({
+        "exp": expire,
+        "iat": now,
+        "jti": str(uuid.uuid4()),
+        "iss": TOKEN_ISSUER,
+    })
     return jwt.encode(to_encode, _require_signing_key(), algorithm=ALGORITHM)
 
 
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
+    key = _require_signing_key()
     try:
-        key = _require_signing_key()
-        payload = jwt.decode(token, key, algorithms=[ALGORITHM])
+        payload = jwt.decode(
+            token,
+            key,
+            algorithms=[ALGORITHM],
+            issuer=TOKEN_ISSUER,
+            options={"require_exp": True, "require_sub": True, "verify_iss": True},
+        )
         return payload
-    except (JWTError, HTTPException):
+    except JWTError:
         return None
 
 

@@ -10,12 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import CurrentMemberContext, get_current_member, require_role
-from app.core.rate_limit import client_ip, demo_rate_limiter
+from app.core.rate_limit import client_ip, demo_op_rate_limiter, demo_rate_limiter
 from app.core.security import create_access_token, get_password_hash
 from app.db.models import (
     ApprovalRequest,
     AuditEvent,
     Document,
+    ExecutionReceipt,
     Lead,
     Organization,
     OrganizationMember,
@@ -25,6 +26,7 @@ from app.db.models import (
     WorkflowExecution,
 )
 from app.services.demo_seed import reset_demo_dataset, seed_demo_dataset
+from app.services.storage import storage_service
 
 router = APIRouter(prefix="/api/demo", tags=["Demo Dataset"])
 admin_member = require_role(["owner", "admin"])
@@ -55,6 +57,13 @@ async def _cleanup_expired_guest_demos(db: AsyncSession, limit: int = 10) -> Non
             select(OrganizationMember.user_id).where(OrganizationMember.organization_id.in_(expired_ids))
         )
     ).all()
+    doc_paths = (
+        await db.scalars(select(Document.storage_path).where(Document.organization_id.in_(expired_ids)))
+    ).all()
+    for p in doc_paths:
+        storage_service.delete_file_safely(p)
+    # Delete receipts explicitly first for Postgres DBs created before cascade FK migration
+    await db.execute(delete(ExecutionReceipt).where(ExecutionReceipt.organization_id.in_(expired_ids)))
     await db.execute(delete(Organization).where(Organization.id.in_(expired_ids)))
     if guest_user_ids:
         await db.execute(
@@ -213,6 +222,7 @@ async def seed_demo(
     member: CurrentMemberContext = Depends(admin_member),
     db: AsyncSession = Depends(get_db),
 ):
+    demo_op_rate_limiter.check(f"demo_seed:{member.organization_id}")
     if not _can_manage_org_demo(member):
         raise HTTPException(
             status_code=403,
@@ -231,6 +241,7 @@ async def reset_demo(
     member: CurrentMemberContext = Depends(admin_member),
     db: AsyncSession = Depends(get_db),
 ):
+    demo_op_rate_limiter.check(f"demo_reset:{member.organization_id}")
     if not _can_manage_org_demo(member):
         raise HTTPException(
             status_code=403,

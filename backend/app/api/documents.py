@@ -1,27 +1,52 @@
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
 
 from app.core.database import get_db
-from app.core.deps import get_current_member, CurrentMemberContext
+from app.core.deps import CurrentMemberContext, get_current_member, require_role
+from app.core.rate_limit import ai_rate_limiter, upload_rate_limiter
 from app.db.models import Document, DocumentExtraction
 from app.services.storage import storage_service
 from app.services.document_intelligence import document_intelligence_service
 
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
+write_member = require_role(["owner", "admin", "manager", "agent"])
+
 
 class ExtractionReviewSchema(BaseModel):
-    updated_fields: Dict[str, Any]
-    change_reason: Optional[str] = "Human reviewer modification"
+    model_config = ConfigDict(extra="forbid")
+    updated_fields: Dict[str, Any] = Field(..., max_length=20)
+    change_reason: Optional[str] = Field(default="Human reviewer modification", max_length=500)
+
+
+def _serialize_document(doc: Document, include_text_preview: bool = False) -> Dict[str, Any]:
+    """Serializes Document without leaking internal filesystem storage_path or opaque filename."""
+    data: Dict[str, Any] = {
+        "id": doc.id,
+        "organization_id": doc.organization_id,
+        "original_name": doc.original_name,
+        "mime_type": doc.mime_type,
+        "file_size": doc.file_size,
+        "processing_status": doc.processing_status,
+        "error_message": doc.error_message,
+        "is_demo": bool(doc.is_demo),
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+        "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
+    }
+    if include_text_preview:
+        data["raw_text"] = (doc.raw_text or "")[:12000]
+    return data
+
 
 @router.post("/upload")
 async def upload_document(
     file: UploadFile = File(...),
-    member: CurrentMemberContext = Depends(get_current_member),
+    member: CurrentMemberContext = Depends(write_member),
     db: AsyncSession = Depends(get_db)
 ):
+    upload_rate_limiter.check(f"upload:{member.organization_id}")
     upload_res = await storage_service.save_upload(file=file, org_id=member.organization_id)
 
     doc = Document(
@@ -38,18 +63,12 @@ async def upload_document(
     await db.commit()
     await db.refresh(doc)
 
-    return {
-        "id": doc.id,
-        "original_name": doc.original_name,
-        "mime_type": doc.mime_type,
-        "file_size": doc.file_size,
-        "processing_status": doc.processing_status,
-        "created_at": doc.created_at.isoformat()
-    }
+    return _serialize_document(doc)
+
 
 @router.get("")
 async def list_documents(
-    status: Optional[str] = None,
+    status: Optional[str] = Query(None, max_length=50),
     member: CurrentMemberContext = Depends(get_current_member),
     db: AsyncSession = Depends(get_db)
 ):
@@ -57,7 +76,8 @@ async def list_documents(
     if status:
         stmt = stmt.where(Document.processing_status == status)
     res = await db.execute(stmt.order_by(Document.created_at.desc()).limit(50))
-    return res.scalars().all()
+    return [_serialize_document(doc) for doc in res.scalars().all()]
+
 
 @router.get("/{document_id}")
 async def get_document(
@@ -87,24 +107,29 @@ async def get_document(
     extraction = e_res.scalar_one_or_none()
 
     return {
-        "document": doc,
+        "document": _serialize_document(doc, include_text_preview=True),
         "extraction": extraction
     }
+
 
 @router.post("/{document_id}/process")
 async def process_document(
     document_id: str,
-    member: CurrentMemberContext = Depends(get_current_member),
+    member: CurrentMemberContext = Depends(write_member),
     db: AsyncSession = Depends(get_db)
 ):
+    ai_rate_limiter.check(f"doc_process:{member.organization_id}")
     stmt = select(Document).where(and_(Document.id == document_id, Document.organization_id == member.organization_id))
     res = await db.execute(stmt)
     doc = res.scalar_one_or_none()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
 
-    extraction = await document_intelligence_service.process_document(document_id, db)
+    extraction = await document_intelligence_service.process_document(
+        document_id, db, organization_id=member.organization_id
+    )
     return extraction
+
 
 @router.get("/{document_id}/extraction")
 async def get_document_extraction(
@@ -129,11 +154,12 @@ async def get_document_extraction(
         raise HTTPException(status_code=404, detail="Extraction not found for this document.")
     return extraction
 
+
 @router.put("/extractions/{extraction_id}/review")
 async def review_extraction(
     extraction_id: str,
     req: ExtractionReviewSchema,
-    member: CurrentMemberContext = Depends(get_current_member),
+    member: CurrentMemberContext = Depends(write_member),
     db: AsyncSession = Depends(get_db)
 ):
     try:
@@ -147,7 +173,7 @@ async def review_extraction(
         )
         return extraction
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail="Extraction record not found.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -34,39 +34,91 @@ const ORG = 'docuflow_org_id';
 const GUEST_FLAG = 'docuflow_is_guest';
 const SANDBOX_FLAG = 'docuflow_sandbox_mode';
 const SANDBOX_REASON = 'docuflow_sandbox_reason';
-const REQUEST_TIMEOUT_MS = 25_000;
+const SANDBOX_AT = 'docuflow_sandbox_at';
+const RECENT_CMDS = 'docuflow_recent_cmds';
+const REQUEST_TIMEOUT_MS = 30_000;
+const READY_TIMEOUT_MS = 18_000;
+const SANDBOX_RETRY_TTL_MS = 60_000;
 
 let bootstrapPromise: Promise<void> | null = null;
+let lastReadiness: ReadinessStatus | null = null;
+
+function safeGet(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSet(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+function safeRemove(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearExpandedDemoFlags(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('docuflow_demo_expanded_')) keys.push(k);
+    }
+    keys.forEach((k) => sessionStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function getAuthToken() {
-  return typeof window === 'undefined' ? null : sessionStorage.getItem(TOKEN);
+  return safeGet(TOKEN);
+}
+
+export function getLastReadiness(): ReadinessStatus | null {
+  return lastReadiness;
 }
 
 export function isSandboxMode() {
-  return typeof window !== 'undefined' && sessionStorage.getItem(SANDBOX_FLAG) === '1';
+  return safeGet(SANDBOX_FLAG) === '1';
 }
 
 export function getSandboxReason() {
-  return typeof window === 'undefined' ? '' : sessionStorage.getItem(SANDBOX_REASON) || '';
+  return safeGet(SANDBOX_REASON) || '';
 }
 
 export function isGuestFlagSet() {
-  return typeof window !== 'undefined' && sessionStorage.getItem(GUEST_FLAG) === '1';
+  return safeGet(GUEST_FLAG) === '1';
 }
 
 export function enableSandboxMode(reason = 'Live backend unavailable; running local deterministic sandbox.') {
   if (typeof window === 'undefined') return;
-  sessionStorage.removeItem(TOKEN);
-  sessionStorage.removeItem(ORG);
-  sessionStorage.removeItem(GUEST_FLAG);
-  sessionStorage.setItem(SANDBOX_FLAG, '1');
-  sessionStorage.setItem(SANDBOX_REASON, reason);
+  safeRemove(TOKEN);
+  safeRemove(ORG);
+  safeRemove(GUEST_FLAG);
+  safeSet(SANDBOX_FLAG, '1');
+  safeSet(SANDBOX_REASON, reason);
+  safeSet(SANDBOX_AT, String(Date.now()));
 }
 
 export function disableSandboxMode() {
   if (typeof window === 'undefined') return;
-  sessionStorage.removeItem(SANDBOX_FLAG);
-  sessionStorage.removeItem(SANDBOX_REASON);
+  safeRemove(SANDBOX_FLAG);
+  safeRemove(SANDBOX_REASON);
+  safeRemove(SANDBOX_AT);
 }
 
 export function notifySessionChanged() {
@@ -83,10 +135,13 @@ interface Session {
 
 function buildHeaders(authenticated: boolean, extra?: HeadersInit, body?: BodyInit | null): Headers {
   const headers = new Headers(extra);
-  if (authenticated && getAuthToken()) {
-    headers.set('Authorization', 'Bearer ' + getAuthToken());
-    const org = sessionStorage.getItem(ORG);
-    if (org) headers.set('X-Organization-Id', org);
+  if (authenticated) {
+    const token = getAuthToken();
+    if (token) {
+      headers.set('Authorization', 'Bearer ' + token);
+      const org = safeGet(ORG);
+      if (org) headers.set('X-Organization-Id', org);
+    }
   }
   if (body && !(body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -95,13 +150,49 @@ function buildHeaders(authenticated: boolean, extra?: HeadersInit, body?: BodyIn
 }
 
 function apiUrl(endpoint: string): string {
-  return (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '') + endpoint;
+  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const rawBase = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/$/, '');
+  if (!rawBase) return cleanEndpoint;
+  try {
+    const parsed = new URL(rawBase);
+    const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if (parsed.protocol === 'https:' || (process.env.NODE_ENV !== 'production' && isLoopback)) {
+      return `${parsed.origin}${cleanEndpoint}`;
+    }
+  } catch {
+    // Fall back to relative same-origin path if NEXT_PUBLIC_API_URL is invalid
+  }
+  return cleanEndpoint;
+}
+
+function combineSignals(callerSignal: AbortSignal | null | undefined, timeoutMs: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else {
+      callerSignal.addEventListener('abort', onAbort, { once: true });
+    }
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (callerSignal) callerSignal.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+function qs(params: URLSearchParams): string {
+  const s = params.toString();
+  return s ? '?' + s : '';
 }
 
 async function rawFetchJson<T>(endpoint: string, options: RequestInit = {}, authenticated = true): Promise<T> {
   const headers = buildHeaders(authenticated, options.headers, options.body);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const { signal, cleanup } = combineSignals(options.signal, REQUEST_TIMEOUT_MS);
 
   let res: Response;
   try {
@@ -109,12 +200,13 @@ async function rawFetchJson<T>(endpoint: string, options: RequestInit = {}, auth
       ...options,
       headers,
       cache: 'no-store',
-      signal: options.signal ?? controller.signal,
+      credentials: 'same-origin',
+      signal,
     });
   } catch {
     throw new Error("We couldn't connect to the DocuFlow service. Please try again.");
   } finally {
-    clearTimeout(timer);
+    cleanup();
   }
 
   const contentType = res.headers.get('content-type') || '';
@@ -124,10 +216,11 @@ async function rawFetchJson<T>(endpoint: string, options: RequestInit = {}, auth
 
   if (!res.ok) {
     if (res.status === 401 && authenticated) {
-      sessionStorage.removeItem(TOKEN);
-      sessionStorage.removeItem(ORG);
-      sessionStorage.removeItem(GUEST_FLAG);
-      throw new Error('SESSION_EXPIRED');
+      const wasGuest = isGuestFlagSet();
+      safeRemove(TOKEN);
+      safeRemove(ORG);
+      safeRemove(GUEST_FLAG);
+      throw new Error(wasGuest ? 'GUEST_SESSION_EXPIRED' : 'SESSION_EXPIRED');
     }
     if (res.status >= 500 || data === null) {
       const detail = typeof data?.detail === 'string' ? data.detail : '';
@@ -155,33 +248,41 @@ async function rawFetchJson<T>(endpoint: string, options: RequestInit = {}, auth
 function scheduleBackgroundDemoExpansion(orgId: string) {
   if (typeof window === 'undefined' || !orgId || isSandboxMode()) return;
   const expandedKey = `docuflow_demo_expanded_${orgId}`;
-  if (sessionStorage.getItem(expandedKey) === '1') return;
-  sessionStorage.setItem(expandedKey, '1');
+  if (safeGet(expandedKey) === '1') return;
+  safeSet(expandedKey, '1');
   rawFetchJson('/api/demo/seed', { method: 'POST', body: JSON.stringify({ count: 100 }) }, true)
     .then(() => {
       window.dispatchEvent(new Event('docuflow-data-updated'));
     })
     .catch(() => {
-      sessionStorage.removeItem(expandedKey);
+      safeRemove(expandedKey);
     });
 }
 
-export async function ensureGuestOrSession(): Promise<void> {
+function isSandboxExpired(): boolean {
+  if (!isSandboxMode()) return false;
+  const ts = Number(safeGet(SANDBOX_AT) || '0');
+  return !ts || Date.now() - ts > SANDBOX_RETRY_TTL_MS;
+}
+
+export async function ensureGuestOrSession(forceReprobe = false): Promise<void> {
   if (typeof window === 'undefined') return;
-  if (getAuthToken() || isSandboxMode()) return;
+  if (getAuthToken() && !forceReprobe) return;
+  if (isSandboxMode() && !forceReprobe && !isSandboxExpired()) return;
   if (!bootstrapPromise) {
     bootstrapPromise = (async () => {
       try {
         const readiness = await api.health.checkReady();
+        lastReadiness = readiness;
         if (!readiness.ready) {
           enableSandboxMode(readiness.database?.reason || 'Backend database is not ready — running local sandbox.');
           return;
         }
         const session = await rawFetchJson<Session>('/api/demo/session', { method: 'POST' }, false);
         disableSandboxMode();
-        sessionStorage.setItem(TOKEN, session.access_token);
-        sessionStorage.setItem(ORG, session.active_organization_id);
-        sessionStorage.setItem(GUEST_FLAG, '1');
+        safeSet(TOKEN, session.access_token);
+        safeSet(ORG, session.active_organization_id);
+        safeSet(GUEST_FLAG, '1');
         scheduleBackgroundDemoExpansion(session.active_organization_id);
       } catch (err) {
         const reason = err instanceof Error ? err.message : 'Backend service unreachable.';
@@ -201,14 +302,20 @@ async function request<T>(endpoint: string, options: RequestInit = {}, authentic
       throw new Error('SANDBOX_ACTIVE');
     }
   }
+  const method = (options.method || 'GET').toUpperCase();
+  const isSafeMethod = method === 'GET' || method === 'HEAD';
   try {
     return await rawFetchJson<T>(endpoint, options, authenticated);
   } catch (err) {
-    if (err instanceof Error && err.message === 'SESSION_EXPIRED' && authenticated) {
-      await ensureGuestOrSession();
+    if (err instanceof Error && err.message === 'GUEST_SESSION_EXPIRED' && authenticated && isSafeMethod) {
+      await ensureGuestOrSession(true);
       if (!isSandboxMode()) {
         return rawFetchJson<T>(endpoint, options, true);
       }
+    }
+    if (err instanceof Error && err.message === 'SESSION_EXPIRED' && authenticated) {
+      notifySessionChanged();
+      throw new Error('Your session has expired. Please sign in again.');
     }
     throw err;
   }
@@ -216,8 +323,25 @@ async function request<T>(endpoint: string, options: RequestInit = {}, authentic
 
 async function downloadText(endpoint: string, filename: string) {
   await ensureGuestOrSession();
+  if (isSandboxMode()) {
+    throw new Error('SANDBOX_ACTIVE');
+  }
   const headers = buildHeaders(true);
-  const res = await fetch(apiUrl(endpoint), { headers, cache: 'no-store' });
+  const { signal, cleanup } = combineSignals(undefined, REQUEST_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(endpoint), { headers, cache: 'no-store', credentials: 'same-origin', signal });
+  } finally {
+    cleanup();
+  }
+  if (res.status === 401) {
+    const wasGuest = isGuestFlagSet();
+    safeRemove(TOKEN);
+    safeRemove(ORG);
+    safeRemove(GUEST_FLAG);
+    notifySessionChanged();
+    throw new Error(wasGuest ? 'Guest session expired. Refresh to continue.' : 'Your session has expired. Please sign in again.');
+  }
   if (!res.ok) throw new Error(`Export failed (${res.status}).`);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -225,7 +349,7 @@ async function downloadText(endpoint: string, filename: string) {
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function authenticate(path: string, body: Fields) {
@@ -235,21 +359,24 @@ async function authenticate(path: string, body: Fields) {
     false
   );
   disableSandboxMode();
-  sessionStorage.setItem(TOKEN, session.access_token);
-  sessionStorage.setItem(ORG, session.active_organization_id);
-  sessionStorage.removeItem(GUEST_FLAG);
+  safeSet(TOKEN, session.access_token);
+  safeSet(ORG, session.active_organization_id);
+  safeRemove(GUEST_FLAG);
   notifySessionChanged();
 }
 
 export async function signOutToGuest() {
   if (typeof window === 'undefined') return;
-  sessionStorage.removeItem(TOKEN);
-  sessionStorage.removeItem(ORG);
-  sessionStorage.removeItem(GUEST_FLAG);
+  safeRemove(TOKEN);
+  safeRemove(ORG);
+  safeRemove(GUEST_FLAG);
+  safeRemove(RECENT_CMDS);
+  clearExpandedDemoFlags();
   disableSandboxMode();
   resetSandboxWorkspace();
   bootstrapPromise = null;
-  await ensureGuestOrSession();
+  lastReadiness = null;
+  await ensureGuestOrSession(true);
   notifySessionChanged();
 }
 
@@ -273,18 +400,25 @@ async function withSandbox<T>(liveCall: () => Promise<T>, sandboxCall: () => Pro
 export const api = {
   health: {
     checkReady: async (): Promise<ReadinessStatus> => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
+      const { signal, cleanup } = combineSignals(undefined, READY_TIMEOUT_MS);
       try {
-        const res = await fetch(apiUrl('/api/ready'), { cache: 'no-store', signal: controller.signal });
+        const res = await fetch(apiUrl('/api/ready'), {
+          cache: 'no-store',
+          credentials: 'same-origin',
+          signal,
+        });
         const contentType = res.headers.get('content-type') || '';
         const data = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
-        if (data && typeof data.ready === 'boolean') return data as ReadinessStatus;
-        throw new Error("We couldn't connect to the DocuFlow service. Please try again.");
-      } catch {
+        if (data && typeof data.ready === 'boolean') {
+          lastReadiness = data as ReadinessStatus;
+          return lastReadiness;
+        }
+        throw new Error(`Backend readiness check failed (HTTP ${res.status}).`);
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('Backend readiness')) throw err;
         throw new Error("We couldn't connect to the DocuFlow service. Please try again.");
       } finally {
-        clearTimeout(timer);
+        cleanup();
       }
     },
   },
@@ -295,9 +429,9 @@ export const api = {
     enterDemo: async () => {
       const session = await rawFetchJson<Session>('/api/demo/session', { method: 'POST' }, false);
       disableSandboxMode();
-      sessionStorage.setItem(TOKEN, session.access_token);
-      sessionStorage.setItem(ORG, session.active_organization_id);
-      sessionStorage.setItem(GUEST_FLAG, '1');
+      safeSet(TOKEN, session.access_token);
+      safeSet(ORG, session.active_organization_id);
+      safeSet(GUEST_FLAG, '1');
       scheduleBackgroundDemoExpansion(session.active_organization_id);
       notifySessionChanged();
     },
@@ -317,7 +451,7 @@ export const api = {
       if (status) params.set('status', status);
       if (search) params.set('search', search);
       return withSandbox(
-        () => request<Lead[]>('/api/crm/leads?' + params),
+        () => request<Lead[]>('/api/crm/leads' + qs(params)),
         () => sandboxApi.crm.getLeads(status, search)
       );
     },
@@ -341,7 +475,7 @@ export const api = {
       if (opts.sort_by) params.set('sort_by', opts.sort_by);
       if (opts.sort_dir) params.set('sort_dir', opts.sort_dir);
       return withSandbox(
-        () => request<PagedResponse<Lead>>('/api/crm/leads/paged?' + params),
+        () => request<PagedResponse<Lead>>('/api/crm/leads/paged' + qs(params)),
         () => sandboxApi.crm.getLeadsPaged(opts)
       );
     },
@@ -373,7 +507,7 @@ export const api = {
       const params = new URLSearchParams();
       if (search) params.set('search', search);
       return withSandbox(
-        () => request<Contact[]>('/api/crm/contacts?' + params),
+        () => request<Contact[]>('/api/crm/contacts' + qs(params)),
         () => sandboxApi.crm.getContacts(search)
       );
     },
@@ -382,7 +516,7 @@ export const api = {
       if (city) params.set('city', city);
       if (propertyType) params.set('property_type', propertyType);
       return withSandbox(
-        () => request<PropertyItem[]>('/api/crm/properties?' + params),
+        () => request<PropertyItem[]>('/api/crm/properties' + qs(params)),
         () => sandboxApi.crm.getProperties(city, propertyType)
       );
     },
@@ -391,7 +525,7 @@ export const api = {
       if (status) params.set('status', status);
       if (leadId) params.set('lead_id', leadId);
       return withSandbox(
-        () => request<TaskItem[]>('/api/crm/tasks?' + params),
+        () => request<TaskItem[]>('/api/crm/tasks' + qs(params)),
         () => sandboxApi.crm.getTasks(status, leadId)
       );
     },
@@ -524,13 +658,13 @@ export const api = {
       if (opts.outcome) params.set('outcome', opts.outcome);
       if (opts.search) params.set('search', opts.search);
       return withSandbox(
-        () => request<PagedResponse<AuditEvent>>('/api/audit/logs/paged?' + params),
+        () => request<PagedResponse<AuditEvent>>('/api/audit/logs/paged' + qs(params)),
         () => sandboxApi.audit.getLogsPaged(opts)
       );
     },
     exportAudit: (format: 'json' | 'csv') =>
       withSandbox(
-        () => downloadText('/api/audit/export?format=' + format, 'docuflow-audit.' + format),
+        () => downloadText('/api/audit/export?format=' + encodeURIComponent(format), 'docuflow-audit.' + format),
         () => sandboxApi.audit.exportAudit(format)
       ),
   },
@@ -546,7 +680,7 @@ export const api = {
   intelligence: {
     getGraph: (limit = 24) =>
       withSandbox(
-        () => request<KnowledgeGraph>('/api/intelligence/graph?limit=' + limit),
+        () => request<KnowledgeGraph>('/api/intelligence/graph' + qs(new URLSearchParams({ limit: String(limit) }))),
         () => sandboxApi.intelligence.getGraph(limit)
       ),
     queryAnalytics: (question: string) =>

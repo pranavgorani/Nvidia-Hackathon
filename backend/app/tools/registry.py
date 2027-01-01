@@ -3,6 +3,7 @@ from typing import Any, Callable, Dict, List, Optional
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
+from app.core.csv_utils import escape_like
 from app.db.models import Skill
 
 from app.tools.schemas import (
@@ -93,7 +94,7 @@ class ToolRegistry:
         try:
             validated_input = tool_def.schema_cls.model_validate(arguments)
         except ValidationError as ve:
-            error_msg = f"Argument validation failed for tool '{tool_name}': {ve.errors()}"
+            error_msg = f"Argument validation failed for tool '{tool_name}'."
             await audit_service.log_event(
                 organization_id=organization_id,
                 action_type="tool_validation_failure",
@@ -140,7 +141,7 @@ class ToolRegistry:
             )
             return result
         except Exception as e:
-            logger.error(f"Error executing tool {tool_name}: {e}")
+            logger.error("Error executing tool %s (%s)", tool_name, type(e).__name__)
             await audit_service.log_event(
                 organization_id=organization_id,
                 action_type="tool_execution_error",
@@ -149,7 +150,7 @@ class ToolRegistry:
                 workflow_id=workflow_id,
                 tool_name=tool_name,
                 error_category="runtime_error",
-                details={"error": str(e)},
+                details={"error_type": type(e).__name__},
                 session=session
             )
             raise
@@ -441,6 +442,11 @@ class ToolRegistry:
         }
 
     async def _handle_add_lead_note(self, validated_input: AddLeadNoteInput, organization_id: str, actor_id: str, session: AsyncSession, **kwargs):
+        lead = await session.scalar(
+            select(Lead.id).where(and_(Lead.id == validated_input.lead_id, Lead.organization_id == organization_id))
+        )
+        if not lead:
+            return {"error": f"Lead {validated_input.lead_id} not found."}
         note = Note(
             organization_id=organization_id,
             lead_id=validated_input.lead_id,
@@ -454,9 +460,9 @@ class ToolRegistry:
     async def _handle_search_properties(self, validated_input: SearchPropertiesInput, organization_id: str, session: AsyncSession, **kwargs):
         stmt = select(Property).where(Property.organization_id == organization_id)
         if validated_input.city:
-            stmt = stmt.where(Property.city.ilike(f"%{validated_input.city}%"))
+            stmt = stmt.where(Property.city.ilike(f"%{escape_like(validated_input.city)}%", escape="\\"))
         if validated_input.property_type:
-            stmt = stmt.where(Property.property_type.ilike(f"%{validated_input.property_type}%"))
+            stmt = stmt.where(Property.property_type.ilike(f"%{escape_like(validated_input.property_type)}%", escape="\\"))
         if validated_input.max_price:
             stmt = stmt.where(Property.price <= validated_input.max_price)
         if validated_input.min_bedrooms:

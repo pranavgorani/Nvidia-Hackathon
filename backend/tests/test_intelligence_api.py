@@ -66,7 +66,12 @@ async def test_intelligence_graph_nl_analytics_digital_twin_and_copilot(
         headers=auth_headers,
     )
     assert copilot_res.status_code == 200
-    assert "Workspace has" in copilot_res.json()["answer"]
+    copilot_body = copilot_res.json()
+    assert copilot_body["answer"]
+    if copilot_body["used_live_model"]:
+        assert "CONFIRMED Mock response" in copilot_body["answer"]
+    else:
+        assert "Workspace has" in copilot_body["answer"]
 
 
 @pytest.mark.asyncio

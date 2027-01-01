@@ -9,14 +9,17 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_, func
 
+from app.core.csv_utils import csv_safe as _csv_safe, escape_like
 from app.core.database import get_db
-from app.core.deps import get_current_member, require_role, CurrentMemberContext
+from app.core.deps import CurrentMemberContext, get_current_member, require_role
+from app.core.rate_limit import export_rate_limiter
 from app.db.models import Lead, Contact, Property, Task, Note, Activity
 from app.services.crm import crm_service
 
 router = APIRouter(prefix="/api/crm", tags=["CRM"])
 
 write_member = require_role(["owner", "admin", "manager", "agent"])
+export_member = require_role(["owner", "admin", "manager"])
 Priority = Literal["low", "medium", "high", "urgent"]
 LeadStatus = Literal["new", "contacted", "qualified", "site_visit_scheduled", "negotiation", "won", "lost"]
 SortField = Literal["created_at", "updated_at", "contact_name", "status", "priority"]
@@ -30,15 +33,15 @@ class CRMInput(BaseModel):
 class LeadCreateSchema(CRMInput):
     contact_name: str = Field(min_length=1, max_length=255)
     email: Optional[EmailStr] = None
-    phone: Optional[str] = None
-    source: str = "Direct Inquiry"
-    preferred_location: Optional[str] = None
-    budget_range: Optional[str] = None
-    min_budget: Optional[float] = None
-    max_budget: Optional[float] = None
-    bedrooms: Optional[int] = None
-    property_type: Optional[str] = None
-    property_requirements: Optional[str] = None
+    phone: Optional[str] = Field(default=None, max_length=50)
+    source: str = Field(default="Direct Inquiry", max_length=100)
+    preferred_location: Optional[str] = Field(default=None, max_length=255)
+    budget_range: Optional[str] = Field(default=None, max_length=100)
+    min_budget: Optional[float] = Field(default=None, ge=0)
+    max_budget: Optional[float] = Field(default=None, ge=0)
+    bedrooms: Optional[int] = Field(default=None, ge=0, le=50)
+    property_type: Optional[str] = Field(default=None, max_length=100)
+    property_requirements: Optional[str] = Field(default=None, max_length=5000)
     priority: Priority = "medium"
     status: LeadStatus = "new"
 
@@ -46,11 +49,11 @@ class LeadCreateSchema(CRMInput):
 class LeadUpdateSchema(CRMInput):
     status: Optional[LeadStatus] = None
     priority: Optional[Priority] = None
-    preferred_location: Optional[str] = None
-    budget_range: Optional[str] = None
-    property_requirements: Optional[str] = None
-    bedrooms: Optional[int] = None
-    property_type: Optional[str] = None
+    preferred_location: Optional[str] = Field(default=None, max_length=255)
+    budget_range: Optional[str] = Field(default=None, max_length=100)
+    property_requirements: Optional[str] = Field(default=None, max_length=5000)
+    bedrooms: Optional[int] = Field(default=None, ge=0, le=50)
+    property_type: Optional[str] = Field(default=None, max_length=100)
 
 
 class NoteCreateSchema(CRMInput):
@@ -58,18 +61,11 @@ class NoteCreateSchema(CRMInput):
 
 
 class TaskCreateSchema(CRMInput):
-    lead_id: Optional[str] = None
+    lead_id: Optional[str] = Field(default=None, max_length=64)
     title: str = Field(min_length=1, max_length=255)
-    description: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=5000)
     due_date: Optional[datetime] = None
     priority: Priority = "medium"
-
-
-def _csv_safe(value: object) -> str:
-    text = "" if value is None else str(value)
-    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + text
-    return text
 
 
 def _build_lead_filters(
@@ -87,14 +83,14 @@ def _build_lead_filters(
     if is_demo is not None:
         conditions.append(Lead.is_demo.is_(is_demo))
     if search:
-        term = f"%{search.strip()}%"
+        term = f"%{escape_like(search.strip())}%"
         conditions.append(
             or_(
-                Lead.contact_name.ilike(term),
-                Lead.email.ilike(term),
-                Lead.phone.ilike(term),
-                Lead.preferred_location.ilike(term),
-                Lead.property_type.ilike(term),
+                Lead.contact_name.ilike(term, escape="\\"),
+                Lead.email.ilike(term, escape="\\"),
+                Lead.phone.ilike(term, escape="\\"),
+                Lead.preferred_location.ilike(term, escape="\\"),
+                Lead.property_type.ilike(term, escape="\\"),
             )
         )
     return conditions
@@ -128,7 +124,7 @@ async def list_leads(
     sort_by: SortField = "created_at",
     sort_dir: SortDir = "desc",
     limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10000),
     member: CurrentMemberContext = Depends(get_current_member),
     db: AsyncSession = Depends(get_db),
 ):
@@ -154,7 +150,7 @@ async def list_leads_paged(
     is_demo: Optional[bool] = None,
     sort_by: SortField = "created_at",
     sort_dir: SortDir = "desc",
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=500),
     page_size: int = Query(25, ge=1, le=100),
     member: CurrentMemberContext = Depends(get_current_member),
     db: AsyncSession = Depends(get_db),
@@ -182,12 +178,13 @@ async def list_leads_paged(
 
 @router.get("/leads/export")
 async def export_leads_csv(
-    status: Optional[str] = None,
-    priority: Optional[str] = None,
-    search: Optional[str] = None,
-    member: CurrentMemberContext = Depends(get_current_member),
+    status: Optional[str] = Query(None, max_length=50),
+    priority: Optional[str] = Query(None, max_length=20),
+    search: Optional[str] = Query(None, max_length=120),
+    member: CurrentMemberContext = Depends(export_member),
     db: AsyncSession = Depends(get_db),
 ):
+    export_rate_limiter.check(f"crm_export:{member.organization_id}")
     conditions = _build_lead_filters(member.organization_id, status, priority, search)
     leads = (
         await db.execute(select(Lead).where(and_(*conditions)).order_by(Lead.created_at.desc()).limit(500))

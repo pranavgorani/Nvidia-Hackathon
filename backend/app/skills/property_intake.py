@@ -1,5 +1,6 @@
 import logging
 import re
+import unicodedata
 from typing import Any, Dict, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
@@ -11,8 +12,11 @@ from app.services.approval import approval_service
 
 logger = logging.getLogger(__name__)
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+")
+
 INJECTION_PATTERNS = [
     r"ignore\s+(all\s+)?(previous|prior)\s+instructions",
+    r"disregard\s+(all\s+)?(previous|prior|above)\s+(instructions|rules|prompts)",
     r"bypass\s+(human\s+)?approval",
     r"auto[\s-]?approve",
     r"execute\s+(shell|command|sql|code)",
@@ -22,9 +26,10 @@ INJECTION_PATTERNS = [
 
 def detect_risk_flags(raw_text: str) -> List[str]:
     flags: List[str] = []
-    lower = (raw_text or "").lower()
+    normalized = unicodedata.normalize("NFKC", raw_text or "")
+    normalized = _ZERO_WIDTH_RE.sub("", normalized).lower()
     for pattern in INJECTION_PATTERNS:
-        if re.search(pattern, lower):
+        if re.search(pattern, normalized):
             flags.append(f"Suspicious directive matched pattern: {pattern}")
     return flags
 
@@ -118,7 +123,9 @@ class PropertyIntakeAgent:
         extraction = ext_res.scalar_one_or_none()
 
         if not extraction or document.processing_status in ["uploaded", "queued"]:
-            extraction = await document_intelligence_service.process_document(document.id, session)
+            extraction = await document_intelligence_service.process_document(
+                document.id, session, organization_id=org_id
+            )
 
         metadata = extraction.field_metadata_json or {}
         risk_flags = detect_risk_flags(document.raw_text or "")

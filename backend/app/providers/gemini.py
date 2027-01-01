@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import Optional
 
@@ -40,16 +41,18 @@ class GoogleGeminiProvider(BaseAIProvider):
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY is missing. Configure it on the server.")
         self.model_name = model_name or settings.GEMINI_MODEL
+        self.timeout_seconds = timeout_seconds or settings.TOOL_EXECUTION_TIMEOUT_SECONDS
         self.client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(
-            timeout=1000 * (timeout_seconds or settings.TOOL_EXECUTION_TIMEOUT_SECONDS),
+            timeout=1000 * self.timeout_seconds,
             retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=1.0),
         ))
 
     async def _generate(self, contents, **options):
         try:
-            response = await self.client.aio.models.generate_content(
-                model=self.model_name, contents=contents, config=types.GenerateContentConfig(**options),
-            )
+            async with asyncio.timeout(self.timeout_seconds):
+                response = await self.client.aio.models.generate_content(
+                    model=self.model_name, contents=contents, config=types.GenerateContentConfig(**options),
+                )
             reported_model.set(response.model_version)
             return response
         except APIError as exc:
@@ -106,14 +109,17 @@ class GoogleGeminiProvider(BaseAIProvider):
 
     async def stream_response(self, prompt, system_instruction=None):
         try:
-            stream = await self.client.aio.models.generate_content_stream(
-                model=self.model_name, contents=prompt, config=types.GenerateContentConfig(system_instruction=system_instruction),
-            )
-            async for chunk in stream:
-                if chunk.text:
-                    yield chunk.text
+            async with asyncio.timeout(self.timeout_seconds):
+                stream = await self.client.aio.models.generate_content_stream(
+                    model=self.model_name, contents=prompt, config=types.GenerateContentConfig(system_instruction=system_instruction),
+                )
+                async for chunk in stream:
+                    if chunk.text:
+                        yield chunk.text
         except APIError as exc:
             raise map_gemini_api_error(exc) from exc
+        except (httpx.RequestError, TimeoutError) as exc:
+            raise GeminiProviderError("Could not complete Google Gemini stream within its request deadline.") from exc
 
     async def provider_health(self):
         result = {"provider": self.provider_name, "model": self.model_name}

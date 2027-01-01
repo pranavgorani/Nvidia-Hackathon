@@ -6,11 +6,12 @@ import { RefreshCw, ShieldAlert, X } from 'lucide-react';
 import {
   api,
   disableSandboxMode,
+  enableSandboxMode,
   ensureGuestOrSession,
+  getLastReadiness,
   getSandboxReason,
   isGuestFlagSet,
   isSandboxMode,
-  notifySessionChanged,
   signOutToGuest,
 } from '@/lib/api';
 import type { Profile, ReadinessStatus, SessionMode } from '@/lib/types';
@@ -94,16 +95,26 @@ export default function ConsoleShell({ children }: { children: React.ReactNode }
         .list('pending')
         .then((rows) => setPendingApprovals(rows.length))
         .catch(() => {});
-    } catch {
+    } catch (err) {
+      const reason =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Session initialization fell back to local browser sandbox.';
+      enableSandboxMode(reason);
       setMode('sandbox');
-      setSandboxReason('Session initialization fell back to local browser sandbox.');
+      setSandboxReason(reason);
     }
 
-    try {
-      const r = await api.health.checkReady();
-      setReadiness(r);
-    } catch {
-      setReadiness(null);
+    const cached = getLastReadiness();
+    if (cached) {
+      setReadiness(cached);
+    } else {
+      try {
+        const r = await api.health.checkReady();
+        setReadiness(r);
+      } catch {
+        setReadiness(null);
+      }
     }
   }, []);
 
@@ -114,18 +125,20 @@ export default function ConsoleShell({ children }: { children: React.ReactNode }
       setReadiness(r);
       if (r.ready) {
         disableSandboxMode();
+        // signOutToGuest already re-bootstraps and dispatches docuflow-session-changed -> syncSession
         await signOutToGuest();
-        await syncSession();
-        notifySessionChanged();
       } else {
-        setSandboxReason(r.database?.reason || 'Backend database is still unready.');
+        const reason = r.database?.reason || 'Backend database is still unready.';
+        enableSandboxMode(reason);
+        setMode('sandbox');
+        setSandboxReason(reason);
       }
     } catch {
       setReadiness(null);
     } finally {
       setRetrying(false);
     }
-  }, [syncSession]);
+  }, []);
 
   const resetToFreshGuest = useCallback(async () => {
     setRetrying(true);

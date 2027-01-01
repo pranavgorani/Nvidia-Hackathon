@@ -334,9 +334,9 @@ class AuditEvent(Base):
 class ExecutionReceipt(Base):
     __tablename__ = "execution_receipts"
 
-    workflow_id = Column(String(36), ForeignKey("workflow_executions.id"), primary_key=True)
-    organization_id = Column(String(36), ForeignKey("organizations.id"), nullable=False, index=True)
-    approval_id = Column(String(36), ForeignKey("approval_requests.id"), unique=True, nullable=False)
+    workflow_id = Column(String(36), ForeignKey("workflow_executions.id", ondelete="CASCADE"), primary_key=True)
+    organization_id = Column(String(36), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    approval_id = Column(String(36), ForeignKey("approval_requests.id", ondelete="CASCADE"), unique=True, nullable=False)
     body = Column(JSON, nullable=False)
     receipt_hash = Column(String(64), nullable=False)
 

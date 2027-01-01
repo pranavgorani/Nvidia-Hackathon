@@ -514,7 +514,7 @@ async def _cli_main():
     parser.add_argument("--reset", action="store_true", help="Remove demo records from the target organization instead of seeding.")
     args = parser.parse_args()
 
-    if settings.APP_ENV == "production" and not settings.ALLOW_DEMO_SEED:
+    if settings.is_production_runtime and not settings.ALLOW_DEMO_SEED:
         raise RuntimeError("Demo seeding is disabled in production unless ALLOW_DEMO_SEED=true.")
 
     await init_models()

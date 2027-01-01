@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Optional, List
 from fastapi import Depends, HTTPException, Header, status
 from fastapi.security import OAuth2PasswordBearer
@@ -67,6 +68,7 @@ async def get_current_member(
 
     if x_organization_id:
         stmt = stmt.where(OrganizationMember.organization_id == x_organization_id)
+    stmt = stmt.order_by(OrganizationMember.created_at.asc(), OrganizationMember.id.asc())
 
     res = await db.execute(stmt)
     first_row = res.first()
@@ -78,6 +80,16 @@ async def get_current_member(
         )
 
     member, org = first_row
+    if org.is_demo_guest and org.demo_expires_at is not None:
+        expires_at = org.demo_expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at < datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Guest demo session has expired.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
     return CurrentMemberContext(user=user, organization=org, role=member.role)
 
 def require_role(allowed_roles: List[str]):
@@ -85,7 +97,7 @@ def require_role(allowed_roles: List[str]):
         if member.role not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Action requires one of the following roles: {allowed_roles}. Current role: {member.role}."
+                detail="Insufficient permissions for this action."
             )
         return member
     return role_checker

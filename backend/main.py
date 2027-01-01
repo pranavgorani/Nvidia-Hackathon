@@ -8,5 +8,7 @@ from app.main import app
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
+    host = os.getenv("BACKEND_HOST", "127.0.0.1")
+    is_dev = os.getenv("APP_ENV", "development").lower() == "development"
+    uvicorn.run("app.main:app", host=host, port=8000, reload=is_dev)
 
