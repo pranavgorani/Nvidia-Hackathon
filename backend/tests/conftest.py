@@ -47,7 +47,10 @@ class MockAIProvider(BaseAIProvider):
         return {}
 
     async def execute_agent_turn(self, contents: Any, tools: List[Any], system_instruction: Optional[str] = None) -> AgentTurnResult:
-        has_tool_results = any("Tool " in str(c) for c in (contents if isinstance(contents, list) else []))
+        has_tool_results = any(
+            ("Tool " in str(c) or "<untrusted_tool_result" in str(c))
+            for c in (contents if isinstance(contents, list) else [])
+        )
         if has_tool_results:
             return AgentTurnResult(
                 text_response="I have proposed the CRM update and scheduled a follow-up task.",

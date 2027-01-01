@@ -8,11 +8,14 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_, func
 
+from app.core.csv_utils import csv_safe, escape_like
 from app.core.database import get_db
-from app.core.deps import get_current_member, CurrentMemberContext
+from app.core.deps import CurrentMemberContext, require_role
+from app.core.rate_limit import export_rate_limiter
 from app.db.models import AuditEvent
 
 router = APIRouter(prefix="/api/audit", tags=["Audit & Activity"])
+audit_member = require_role(["owner", "admin", "manager"])
 
 
 def _build_audit_conditions(
@@ -33,13 +36,13 @@ def _build_audit_conditions(
     if is_demo is not None:
         conditions.append(AuditEvent.is_demo.is_(is_demo))
     if search:
-        term = f"%{search.strip()}%"
+        term = f"%{escape_like(search.strip())}%"
         conditions.append(
             or_(
-                AuditEvent.action_type.ilike(term),
-                AuditEvent.tool_name.ilike(term),
-                AuditEvent.resource_type.ilike(term),
-                AuditEvent.correlation_id.ilike(term),
+                AuditEvent.action_type.ilike(term, escape="\\"),
+                AuditEvent.tool_name.ilike(term, escape="\\"),
+                AuditEvent.resource_type.ilike(term, escape="\\"),
+                AuditEvent.correlation_id.ilike(term, escape="\\"),
             )
         )
     return conditions
@@ -48,14 +51,14 @@ def _build_audit_conditions(
 @router.get("/logs")
 async def list_audit_logs(
     response: Response,
-    action_type: Optional[str] = None,
-    outcome: Optional[str] = None,
-    workflow_id: Optional[str] = None,
-    search: Optional[str] = None,
+    action_type: Optional[str] = Query(None, max_length=100),
+    outcome: Optional[str] = Query(None, max_length=50),
+    workflow_id: Optional[str] = Query(None, max_length=64),
+    search: Optional[str] = Query(None, max_length=120),
     is_demo: Optional[bool] = None,
     limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0),
-    member: CurrentMemberContext = Depends(get_current_member),
+    offset: int = Query(0, ge=0, le=10000),
+    member: CurrentMemberContext = Depends(audit_member),
     db: AsyncSession = Depends(get_db),
 ):
     conditions = _build_audit_conditions(
@@ -76,14 +79,14 @@ async def list_audit_logs(
 
 @router.get("/logs/paged")
 async def list_audit_logs_paged(
-    action_type: Optional[str] = None,
-    outcome: Optional[str] = None,
-    workflow_id: Optional[str] = None,
-    search: Optional[str] = None,
+    action_type: Optional[str] = Query(None, max_length=100),
+    outcome: Optional[str] = Query(None, max_length=50),
+    workflow_id: Optional[str] = Query(None, max_length=64),
+    search: Optional[str] = Query(None, max_length=120),
     is_demo: Optional[bool] = None,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=500),
     page_size: int = Query(25, ge=1, le=100),
-    member: CurrentMemberContext = Depends(get_current_member),
+    member: CurrentMemberContext = Depends(audit_member),
     db: AsyncSession = Depends(get_db),
 ):
     conditions = _build_audit_conditions(
@@ -113,11 +116,12 @@ async def list_audit_logs_paged(
 @router.get("/export")
 async def export_audit_logs(
     format: str = Query("json", pattern="^(json|csv)$"),
-    action_type: Optional[str] = None,
-    outcome: Optional[str] = None,
-    member: CurrentMemberContext = Depends(get_current_member),
+    action_type: Optional[str] = Query(None, max_length=100),
+    outcome: Optional[str] = Query(None, max_length=50),
+    member: CurrentMemberContext = Depends(audit_member),
     db: AsyncSession = Depends(get_db),
 ):
+    export_rate_limiter.check(f"audit_export:{member.organization_id}")
     conditions = _build_audit_conditions(member.organization_id, action_type, outcome)
     events = (
         await db.execute(
@@ -134,8 +138,13 @@ async def export_audit_logs(
         writer.writerow(["id", "action_type", "outcome", "tool_name", "resource_type", "resource_id", "correlation_id", "is_demo", "timestamp"])
         for ev in events:
             writer.writerow([
-                ev.id, ev.action_type, ev.outcome, ev.tool_name or "",
-                ev.resource_type or "", ev.resource_id or "", ev.correlation_id,
+                csv_safe(ev.id),
+                csv_safe(ev.action_type),
+                csv_safe(ev.outcome),
+                csv_safe(ev.tool_name or ""),
+                csv_safe(ev.resource_type or ""),
+                csv_safe(ev.resource_id or ""),
+                csv_safe(ev.correlation_id),
                 "true" if ev.is_demo else "false",
                 ev.timestamp.isoformat() if ev.timestamp else "",
             ])

@@ -48,7 +48,9 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
     setNlError('');
     try {
       const saved = JSON.parse(sessionStorage.getItem('docuflow_recent_cmds') || '[]');
-      if (Array.isArray(saved)) setRecent(saved.slice(0, 4));
+      if (Array.isArray(saved)) {
+        setRecent(saved.filter((x): x is string => typeof x === 'string').slice(0, 4));
+      }
     } catch {
       setRecent([]);
     }

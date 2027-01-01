@@ -5,7 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_
 
 from app.core.database import get_db
-from app.core.deps import get_current_member, CurrentMemberContext
+from app.core.deps import CurrentMemberContext, get_current_member, require_role
+from app.core.rate_limit import ai_rate_limiter
 from app.db.models import (
     Lead,
     Document,
@@ -186,5 +187,6 @@ async def get_dashboard_metrics(
 
 
 @router.post("/provider/check")
-async def probe_provider(member: CurrentMemberContext = Depends(get_current_member)):
+async def probe_provider(member: CurrentMemberContext = Depends(require_role(["owner", "admin", "manager"]))):
+    ai_rate_limiter.check(f"provider_check:{member.organization_id}")
     return await check_provider()

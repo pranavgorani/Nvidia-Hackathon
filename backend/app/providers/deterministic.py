@@ -16,7 +16,10 @@ class DeterministicProvider(BaseAIProvider):
             raise ProviderUnavailableError("The local fixture provider supports only the property inquiry schema.")
         from app.services.document_intelligence import ExtractedFieldDetail
 
-        document = prompt.partition("Document Content:\n")[2].rpartition("\n\nExtract the requested")[0]
+        if "<untrusted_document>\n" in prompt:
+            document = prompt.partition("<untrusted_document>\n")[2].rpartition("\n</untrusted_document>")[0]
+        else:
+            document = prompt.partition("Document Content:\n")[2].rpartition("\n\nExtract the requested")[0]
         aliases = {"name": "customer_name", "from": "customer_name", "tel": "phone", "location": "preferred_location"}
         fields = {}
         page = 1

@@ -1,4 +1,5 @@
 import logging
+import re
 import uuid
 from contextlib import asynccontextmanager
 
@@ -14,11 +15,31 @@ from app.db.init_db import init_models, seed_data
 from app.providers.base import ProviderUnavailableError
 from app.providers.factory import configured_provider
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_SECRET_LOG_RE = re.compile(r"(nvapi-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{16,})")
+
+
+class _SecretRedactionFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            redacted = _SECRET_LOG_RE.sub("[REDACTED]", msg)
+            if redacted != msg:
+                record.msg = redacted
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("docuflow")
+logging.getLogger().addFilter(_SecretRedactionFilter())
 
 
 @asynccontextmanager
@@ -39,10 +60,14 @@ async def lifespan(app: FastAPI):
     logger.info("DocuFlow application shutting down.")
 
 
+_is_prod = settings.is_production_runtime
 app = FastAPI(
     title=settings.APP_NAME,
     version="1.0.0",
     description="Document-based workflows with human approval and verified CRM execution.",
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
     lifespan=lifespan,
 )
 
@@ -50,17 +75,44 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Organization-Id", "X-Request-ID"],
 )
+
+_MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MB for non-upload routes
 
 
 @app.middleware("http")
-async def attach_request_id(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+async def security_and_request_id_middleware(request: Request, call_next):
+    raw_req_id = (request.headers.get("X-Request-ID") or "").strip()
+    request_id = raw_req_id if _REQUEST_ID_RE.match(raw_req_id) else str(uuid.uuid4())
     request.state.request_id = request_id
+
+    # Guard against oversized request payloads before reading body
+    content_length_hdr = request.headers.get("content-length")
+    if content_length_hdr and content_length_hdr.isdigit():
+        max_bytes = (
+            (settings.MAX_UPLOAD_SIZE_MB + 2) * 1024 * 1024
+            if request.url.path == "/api/documents/upload"
+            else _MAX_JSON_BODY_BYTES
+        )
+        if int(content_length_hdr) > max_bytes:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "Request payload exceeds the maximum allowed size.", "request_id": request_id},
+            )
+
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    if settings.is_production_runtime:
+        response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains; preload"
     return response
 
 
@@ -127,7 +179,6 @@ def _health_payload():
     return {
         "status": "alive",
         "app": settings.APP_NAME,
-        "environment": settings.APP_ENV,
         "ai_provider": provider["name"],
         "model": provider["model"],
         "ai_status": provider["status"],

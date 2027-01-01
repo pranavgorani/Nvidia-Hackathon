@@ -152,15 +152,17 @@ async def test_two_simultaneous_guest_demo_sessions_are_isolated(client: AsyncCl
 
 
 def test_postgres_url_normalization():
+    import ssl
+
     url1, args1 = normalize_database_url(
         "postgres://user:pass@ep-cool-123.neon.tech/neondb?sslmode=require&channel_binding=require"
     )
     assert url1 == "postgresql+asyncpg://user:pass@ep-cool-123.neon.tech/neondb"
-    assert args1["ssl"] == "require"
+    assert isinstance(args1["ssl"], ssl.SSLContext)
 
     url2, args2 = normalize_database_url("postgresql://user:pass@db.supabase.co:5432/postgres?sslmode=verify-full")
     assert url2 == "postgresql+asyncpg://user:pass@db.supabase.co:5432/postgres"
-    assert args2["ssl"] is not None
+    assert isinstance(args2["ssl"], ssl.SSLContext)
 
     url3, args3 = normalize_database_url("postgresql://user:pass@localhost:5432/docuflow?sslmode=disable")
     assert url3 == "postgresql+asyncpg://user:pass@localhost:5432/docuflow"

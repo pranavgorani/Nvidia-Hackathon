@@ -105,7 +105,7 @@ async def seed_data(session: AsyncSession):
     res = await session.execute(user_stmt)
     existing_user = res.scalar_one_or_none()
 
-    if settings.APP_ENV == "test" and not existing_user:
+    if settings.is_test_runtime and not existing_user:
         admin_user = User(
             email="admin@docuflow.ai",
             full_name="DocuFlow Admin",

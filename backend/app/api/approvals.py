@@ -1,6 +1,6 @@
 from typing import Any, Dict, Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
 
@@ -12,8 +12,9 @@ from app.services.approval import approval_service
 router = APIRouter(prefix="/api/approvals", tags=["Approvals"])
 
 class ApprovalDecisionSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     decision: Literal["approve", "reject"]
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=2000)
 
 @router.get("")
 async def list_approvals(
